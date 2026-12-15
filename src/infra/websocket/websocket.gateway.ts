@@ -1,141 +1,133 @@
+import { Inject, Logger, Optional } from '@nestjs/common';
 import {
-  WebSocketGateway,
-  WebSocketServer,
-  SubscribeMessage,
+  ConnectedSocket,
+  MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
   OnGatewayInit,
-  MessageBody,
-  ConnectedSocket,
+  SubscribeMessage,
+  WebSocketGateway,
+  WebSocketServer,
+  WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { JwtPayload } from '@/modules/auth/strategies/jwt.strategy';
+import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
+import {
+  WS_AUTH_VERIFIER,
+  type WsAuthVerifier,
+} from '@/common/interfaces/ws-auth.interface';
 
 interface AuthenticatedSocket extends Socket {
   userId?: string;
-  user?: JwtPayload;
+  user?: IAuthUser;
 }
 
-const USER_ROOM_PREFIX = 'user:';
+const roomOf = (userId: string): string => `user:${userId}`;
 
 @WebSocketGateway({
-  cors: {
-    origin: true,
-    credentials: true,
-  },
+  cors: { origin: true, credentials: true },
   namespace: '/',
 })
 export class WebsocketGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
 {
   @WebSocketServer()
-  server: Server;
+  server!: Server;
 
   private readonly logger = new Logger(WebsocketGateway.name);
   private readonly userSockets = new Map<string, Set<string>>();
 
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(
+    @Optional()
+    @Inject(WS_AUTH_VERIFIER)
+    private readonly authVerifier?: WsAuthVerifier,
+  ) {}
 
   afterInit(): void {
     this.logger.log('Khởi tạo WebSocket Gateway thành công');
   }
 
-  private extractToken(client: AuthenticatedSocket): string | null {
-    const authorizationHeader = client.handshake.headers.authorization;
-    const bearerToken = Array.isArray(authorizationHeader)
-      ? authorizationHeader[0]
-      : authorizationHeader;
-
-    return (
-      client.handshake.auth?.token ??
-      bearerToken?.replace(/^Bearer\s+/i, '') ??
-      null
-    );
-  }
-
-  private getUserRoom(userId: string): string {
-    return `${USER_ROOM_PREFIX}${userId}`;
-  }
-
-  private registerClient(client: AuthenticatedSocket): void {
-    const userId = client.userId;
-
-    if (!userId) {
-      return;
-    }
-
-    const sockets = this.userSockets.get(userId) ?? new Set<string>();
-    sockets.add(client.id);
-    this.userSockets.set(userId, sockets);
-  }
-
-  private unregisterClient(client: AuthenticatedSocket): void {
-    if (!client.userId) {
-      return;
-    }
-
-    const sockets = this.userSockets.get(client.userId);
-    if (!sockets) {
-      return;
-    }
-
-    sockets.delete(client.id);
-
-    if (sockets.size === 0) {
-      this.userSockets.delete(client.userId);
-    }
-  }
-
-  private logConnectionStats(
-    userId: string | undefined,
-    socketId: string,
-  ): void {
-    this.logger.log(`User ${userId} đã kết nối (socket: ${socketId})`);
-    this.logger.log(`Tổng số clients: ${this.clientCount()}`);
-  }
-
-  async handleConnection(client: AuthenticatedSocket) {
+  async handleConnection(client: AuthenticatedSocket): Promise<void> {
     try {
-      const token = this.extractToken(client);
+      const { auth, headers } = client.handshake as {
+        auth?: { token?: string };
+        headers: { authorization?: string };
+      };
+      const token =
+        auth?.token ??
+        headers.authorization?.replace(/^Bearer\s+/i, '') ??
+        null;
 
-      if (!token) {
-        this.logger.warn(`Client ${client.id} kết nối không có token`);
+      if (!token || !this.authVerifier) {
+        this.logger.warn(
+          `Client ${client.id} kết nối thiếu token hoặc bộ xác thực`,
+        );
         client.disconnect();
         return;
       }
 
-      // Xác thực token
-      const payload = await this.jwtService.verifyAsync<JwtPayload>(token);
-      client.userId = payload.sub;
-      client.user = payload;
-
-      this.registerClient(client);
-      void client.join(this.getUserRoom(payload.sub));
-      this.logConnectionStats(payload.sub, client.id);
-
-      client.emit('connected', {
-        userId: client.userId,
-        socketId: client.id,
+      const verifier = this.authVerifier;
+      const initialAuth = verifier.authenticate(token);
+      client.use((_packet, next) => {
+        void initialAuth
+          .then(() => verifier.authenticate(token))
+          .then(
+            ({ user }) => {
+              client.user = user;
+              next();
+            },
+            () => {
+              next(new Error('Unauthorized'));
+              client.disconnect(true);
+            },
+          );
       });
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Lỗi không xác định';
-      this.logger.error(
-        `Xác thực thất bại cho client ${client.id}:`,
-        errorMessage,
+
+      const { user, exp } = await initialAuth;
+      if (!client.connected) return;
+
+      client.userId = user.id;
+      client.user = user;
+
+      if (exp) {
+        const timer = setTimeout(
+          () => client.disconnect(true),
+          Math.max(0, exp * 1000 - Date.now()),
+        );
+        client.once('disconnect', () => clearTimeout(timer));
+      }
+
+      let sockets = this.userSockets.get(user.id);
+      if (!sockets) {
+        sockets = new Set<string>();
+        this.userSockets.set(user.id, sockets);
+      }
+      sockets.add(client.id);
+
+      await client.join(roomOf(user.id));
+      this.logger.log(
+        `User ${user.id} kết nối (${client.id}) | clients: ${this.clientCount()}`,
+      );
+
+      client.emit('connected', { userId: user.id, socketId: client.id });
+    } catch (err) {
+      this.logger.warn(
+        `Xác thực thất bại cho client ${client.id}: ${err instanceof Error ? err.message : String(err)}`,
       );
       client.disconnect();
     }
   }
 
-  handleDisconnect(client: AuthenticatedSocket) {
+  handleDisconnect(client: AuthenticatedSocket): void {
     const userId = client.userId;
-    this.unregisterClient(client);
-
-    this.logger.log(`User ${userId} đã ngắt kết nối (socket: ${client.id})`);
-    this.logger.log(`Tổng số clients: ${this.clientCount()}`);
+    if (userId) {
+      const sockets = this.userSockets.get(userId);
+      sockets?.delete(client.id);
+      if (sockets?.size === 0) this.userSockets.delete(userId);
+    }
+    this.logger.log(
+      `User ${userId ?? 'unknown'} ngắt kết nối (${client.id}) | clients: ${this.clientCount()}`,
+    );
   }
 
   @SubscribeMessage('message')
@@ -143,9 +135,6 @@ export class WebsocketGateway
     @MessageBody() data: unknown,
     @ConnectedSocket() client: AuthenticatedSocket,
   ): void {
-    this.logger.log(
-      `Tin nhắn từ user ${client.userId}: ${JSON.stringify(data)}`,
-    );
     client.emit('message', { echo: data, userId: client.userId });
   }
 
@@ -154,8 +143,10 @@ export class WebsocketGateway
     @MessageBody() room: string,
     @ConnectedSocket() client: AuthenticatedSocket,
   ): Promise<void> {
+    if (!client.userId || room !== roomOf(client.userId)) {
+      throw new WsException('Forbidden room');
+    }
     await client.join(room);
-    this.logger.log(`User ${client.userId} tham gia room: ${room}`);
     client.emit('joined-room', { room });
   }
 
@@ -164,47 +155,41 @@ export class WebsocketGateway
     @MessageBody() room: string,
     @ConnectedSocket() client: AuthenticatedSocket,
   ): Promise<void> {
+    if (!client.userId || room !== roomOf(client.userId)) {
+      throw new WsException('Forbidden room');
+    }
     await client.leave(room);
-    this.logger.log(`User ${client.userId} rời khỏi room: ${room}`);
     client.emit('left-room', { room });
   }
 
-  // Broadcast tới tất cả users đang kết nối
   broadcast(event: string, data: unknown): void {
     this.server.emit(event, data);
   }
 
-  // Gửi tới room cụ thể
   sendToRoom(room: string, event: string, data: unknown): void {
     this.server.to(room).emit(event, data);
   }
 
-  // Gửi tới user cụ thể (tất cả sockets của họ)
   sendToUser(userId: string, event: string, data: unknown): void {
-    this.server.to(this.getUserRoom(userId)).emit(event, data);
+    this.server.to(roomOf(userId)).emit(event, data);
   }
 
-  // Gửi tới socket cụ thể
   sendToSocket(socketId: string, event: string, data: unknown): void {
     this.server.to(socketId).emit(event, data);
   }
 
-  // Kiểm tra user có online không
   isUserOnline(userId: string): boolean {
     return this.userSockets.has(userId);
   }
 
-  // Lấy số lượng sockets của user
   userSocketCount(userId: string): number {
     return this.userSockets.get(userId)?.size ?? 0;
   }
 
-  // Lấy danh sách IDs của users đang online
   onlineUserIds(): string[] {
     return Array.from(this.userSockets.keys());
   }
 
-  // Lấy số lượng clients đang kết nối
   clientCount(): number {
     return (
       this.server?.engine?.clientsCount ??
@@ -213,7 +198,6 @@ export class WebsocketGateway
     );
   }
 
-  // Lấy số lượng users đang online
   onlineCount(): number {
     return this.userSockets.size;
   }

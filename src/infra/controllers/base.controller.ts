@@ -1,363 +1,299 @@
+import { Body, Param, Query, type Type } from '@nestjs/common';
+import { ApiExtraModels, ApiTags } from '@nestjs/swagger';
+import type { FilterQuery } from '@mikro-orm/core';
+import { Type as TransformType } from 'class-transformer';
 import {
-  Body,
-  Delete,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  Post,
-  Put,
-  Type,
-  UsePipes,
-} from '@nestjs/common';
-import {
-  ApiBody,
-  ApiCreatedResponse,
-  ApiOkResponse,
-  ApiResponse,
-} from '@nestjs/swagger';
-import { DeleteManyByIdsDto } from '@/common/dto/delete-many-by-ids.dto';
-import { PaginatedResponseDto } from '@/common/dto/pagination.dto';
-import { BaseEntity } from '@/common/entity/base.entity';
-import {
-  RequestCondition,
-  RequestQuery,
-} from '@/common/decorators/query.decorator';
+  ArrayMinSize,
+  IsArray,
+  IsObject,
+  IsString,
+  ValidateNested,
+} from 'class-validator';
 import { ReqUser } from '@/common/decorators/request-user.decorator';
+import { DeleteManyByIdsDto } from '@/common/dto/delete-many-by-ids.dto';
+import type { BaseEntity } from '@/common/entity/base.entity';
 import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
 import {
-  ApiCondition,
-  ApiGet,
-  ApiQueryOptions,
-} from '@/common/decorators/api-get.decorator';
-import type { ParsedQueryOptions } from '@/common/pipes/request-query.pipe';
+  resolveExportConfig,
+  resolveImportConfig,
+} from '@/infra/exchange/exchange.types';
+import { parseQuery } from '@/infra/query/query-parser';
 import type {
-  FindQuery,
-  QueryCondition,
-  UpdateData,
-} from '@/common/interfaces/repository.interface';
-import { BaseService } from '../services/base.service';
-import {
-  applyRouteMetadata,
-  checkRouteEnabled,
-  getRouteConfigs,
-} from './helpers/helpers';
-import { createBaseDtoBundle } from './helpers/dto-factory';
-import type {
-  BaseRoute,
-  BaseControllerOptions,
-  ControllerOptions,
-  RouteConfig,
-} from './helpers/types';
+  BulkResult,
+  PageResult,
+} from '@/infra/repositories/common/repository.types';
+import type { BaseService } from '@/infra/services/base.service';
+import type { BaseControllerConfig } from './base-controller.types';
+import { BaseRoute, type RouteWireContext } from './helpers/crud-routes';
+import { mountExchangeRoutes } from './helpers/exchange-routes';
 
-export type {
-  BaseRoute,
-  BaseControllerOptions,
-  ControllerOptions,
-  RouteConfig,
-};
+type RawQuery = Record<string, unknown>;
 
-export interface IBaseController<
-  E extends BaseEntity,
-  C = Partial<E>,
-  U = UpdateData<E>,
-  CD = QueryCondition<E>,
-> {
-  create(user: IAuthUser, body: C): Promise<E>;
-  getMany(
-    user: IAuthUser,
-    condition: CD,
-    query: ParsedQueryOptions,
-  ): Promise<E[]>;
-  getPage(
-    user: IAuthUser,
-    condition: CD,
-    query: ParsedQueryOptions,
-  ): Promise<PaginatedResponseDto<E>>;
-  getOne(
-    user: IAuthUser,
-    condition: CD,
-    query: ParsedQueryOptions,
-  ): Promise<E | null>;
-  getById(
-    user: IAuthUser,
-    id: string,
-    query: ParsedQueryOptions,
-  ): Promise<E | null>;
-  updateOne(user: IAuthUser, condition: CD, update: U): Promise<E | null>;
-  updateById(user: IAuthUser, id: string, body: U): Promise<E | null>;
-  updateByIds(
-    user: IAuthUser,
-    body: { ids: string[]; update: U },
-  ): Promise<{ affected: number }>;
-  deleteOne(user: IAuthUser, condition: CD): Promise<void>;
-  deleteById(user: IAuthUser, id: string): Promise<void>;
-  deleteByIds(
-    user: IAuthUser,
-    body: DeleteManyByIdsDto,
-  ): Promise<{ deleted: number }>;
+class EmptyDto {}
+
+function createBulkUpdateDto<U extends object>(
+  UpdateDto: Type<U>,
+  entityName: string,
+): Type<{ ids: string[]; data: U }> {
+  class BulkUpdateDto {
+    @IsArray()
+    @IsString({ each: true })
+    @ArrayMinSize(1)
+    ids!: string[];
+
+    @IsObject()
+    @ValidateNested()
+    @TransformType(() => UpdateDto)
+    data!: U;
+  }
+  Object.defineProperty(BulkUpdateDto, 'name', {
+    value: `BulkUpdate${entityName}Dto`,
+  });
+  return BulkUpdateDto;
 }
 
-export function BaseController<
+function resolveScope<
   E extends BaseEntity,
-  C = Partial<E>,
-  U = UpdateData<E>,
-  CD = QueryCondition<E>,
+  C extends object,
+  U extends object,
+  CD extends object,
+  I extends object,
 >(
-  entityType: Type<E>,
-  options?: BaseControllerOptions<C, U, CD>,
-): Type<IBaseController<E, C, U, CD>>;
+  config: BaseControllerConfig<E, C, U, CD, I>,
+  user?: IAuthUser,
+): RawQuery | null {
+  if (!config.scope) return null;
+  const clause = config.scope(user) as RawQuery;
+  return Object.keys(clause).length > 0 ? clause : null;
+}
 
-export function BaseController<
+function scopedId<
   E extends BaseEntity,
-  C = Partial<E>,
-  U = UpdateData<E>,
-  CD = QueryCondition<E>,
+  C extends object,
+  U extends object,
+  CD extends object,
+  I extends object,
 >(
-  entityType: Type<E>,
-  createDto?: Type<C>,
-  updateDto?: Type<U>,
-  conditionDto?: Type<CD>,
-  options?: BaseControllerOptions<C, U, CD>,
-): Type<IBaseController<E, C, U, CD>>;
+  svc: BaseService<E, C, U>,
+  config: BaseControllerConfig<E, C, U, CD, I>,
+  id: string,
+  user?: IAuthUser,
+): FilterQuery<E> | null {
+  const scope = resolveScope(config, user);
+  return scope ? svc.repo.where({ $and: [{ id }, scope] }) : null;
+}
 
-export function BaseController<
+function scopedIds<
   E extends BaseEntity,
-  C = Partial<E>,
-  U = UpdateData<E>,
-  CD = QueryCondition<E>,
+  C extends object,
+  U extends object,
+  CD extends object,
+  I extends object,
 >(
-  entityType: Type<E>,
-  createDtoOrOptions?: Type<C> | BaseControllerOptions<C, U, CD>,
-  updateDto?: Type<U>,
-  conditionDto?: Type<CD>,
-  options: BaseControllerOptions<C, U, CD> = {},
-): Type<IBaseController<E, C, U, CD>> {
-  let createDto: Type<C> | undefined;
-  let controllerOptions = options;
+  svc: BaseService<E, C, U>,
+  config: BaseControllerConfig<E, C, U, CD, I>,
+  ids: string[],
+  user?: IAuthUser,
+): FilterQuery<E> {
+  const scope = resolveScope(config, user);
+  return scope
+    ? svc.repo.where({ $and: [{ id: { $in: ids } }, scope] })
+    : svc.repo.byIds(ids);
+}
 
-  if (
-    createDtoOrOptions &&
-    typeof createDtoOrOptions === 'object' &&
-    !('prototype' in createDtoOrOptions)
-  ) {
-    controllerOptions = createDtoOrOptions;
-  } else {
-    createDto = createDtoOrOptions as Type<C> | undefined;
+function createReadHost<
+  E extends BaseEntity,
+  C extends object,
+  U extends object,
+  CD extends object,
+  I extends object,
+>(config: BaseControllerConfig<E, C, U, CD, I>, ctx: RouteWireContext) {
+  class ReadControllerHost {
+    constructor(public readonly service: BaseService<E, C, U>) {
+      if (config.softDelete) service?.repo?.enableSoftDelete();
+    }
+
+    @BaseRoute('getPage', config, ctx)
+    getPage(
+      @ReqUser() user?: IAuthUser,
+      @Query() raw: RawQuery = {},
+    ): Promise<PageResult<E>> {
+      const q = parseQuery(raw, config, user);
+      return this.service.getPage(q.where, q);
+    }
+
+    @BaseRoute('getMany', config, ctx)
+    getMany(
+      @ReqUser() user?: IAuthUser,
+      @Query() raw: RawQuery = {},
+    ): Promise<E[]> {
+      const q = parseQuery(raw, config, user);
+      return this.service.getMany(q.where, q);
+    }
+
+    @BaseRoute('getOne', config, ctx)
+    getOne(
+      @ReqUser() user?: IAuthUser,
+      @Query() raw: RawQuery = {},
+    ): Promise<E> {
+      const q = parseQuery(raw, config, user);
+      return this.service.getOne(q.where, { withDeleted: q.withDeleted });
+    }
+
+    @BaseRoute('getById', config, ctx)
+    getById(
+      @ReqUser() user: IAuthUser | undefined,
+      @Param('id') id: string,
+      @Query() raw: RawQuery = {},
+    ): Promise<E> {
+      const opts = { withDeleted: parseQuery(raw, config, user).withDeleted };
+      const where = scopedId(this.service, config, id, user);
+      return where
+        ? this.service.getOne(where, opts)
+        : this.service.getById(id, opts);
+    }
+
+    @BaseRoute('restore', config, ctx)
+    restore(@ReqUser() user: IAuthUser, @Param('id') id: string): Promise<E> {
+      const scope = resolveScope(config, user);
+      return this.service.restore(id, { user, ...(scope && { scope }) });
+    }
   }
 
-  createDto = createDto ?? controllerOptions.dtos?.create;
-  updateDto = updateDto ?? controllerOptions.dtos?.update;
-  conditionDto = conditionDto ?? controllerOptions.dtos?.condition;
+  return ReadControllerHost;
+}
 
-  const routeConfigs = getRouteConfigs(controllerOptions.routes);
-  const {
-    ConditionDto,
-    CreateDto,
-    UpdateDto,
-    UpdateManyIdsDto,
-    validationPipes,
-  } = createBaseDtoBundle(entityType, createDto, updateDto, conditionDto);
+function createCrudHost<
+  E extends BaseEntity,
+  C extends object,
+  U extends object,
+  CD extends object,
+  I extends object,
+>(
+  config: BaseControllerConfig<E, C, U, CD, I>,
+  ctx: RouteWireContext,
+  extraModels: Type<unknown>[],
+): Type<{ readonly service: BaseService<E, C, U> }> {
+  const ReadBase = createReadHost(config, ctx);
 
-  class BaseControllerHost implements IBaseController<E, C, U, CD> {
-    constructor(protected readonly service: BaseService<E>) {}
-
-    @Post()
-    @ApiCreatedResponse({
-      description: 'Created',
-      type: entityType,
-    })
-    @ApiBody({ type: CreateDto })
-    @UsePipes(validationPipes.create)
-    async create(@ReqUser() user: IAuthUser, @Body() body: C): Promise<E> {
-      checkRouteEnabled(routeConfigs.create);
-      return this.service.create(user, body as Partial<E>);
+  @ApiTags(config.tag ?? config.entity.name)
+  @ApiExtraModels(...extraModels)
+  class CrudControllerHost extends ReadBase {
+    @BaseRoute('create', config, ctx)
+    create(@ReqUser() user: IAuthUser, @Body() body: C): Promise<E> {
+      return this.service.create(body, { user });
     }
 
-    @ApiGet('many', entityType)
-    async getMany(
+    @BaseRoute('updateOne', config, ctx)
+    updateOne(
       @ReqUser() user: IAuthUser,
-      @RequestCondition(ConditionDto) condition: CD,
-      @RequestQuery() query: ParsedQueryOptions,
-    ): Promise<E[]> {
-      checkRouteEnabled(routeConfigs.getMany);
-      return this.service.getMany(
-        user,
-        condition as QueryCondition<E>,
-        query as FindQuery<E>,
-      );
+      @Query() raw: RawQuery,
+      @Body() body: U,
+    ): Promise<E> {
+      const q = parseQuery(raw, config, user);
+      return this.service.updateOne(q.where, body, { user });
     }
 
-    @ApiGet('page', entityType)
-    async getPage(
-      @ReqUser() user: IAuthUser,
-      @RequestCondition(ConditionDto) condition: CD,
-      @RequestQuery() query: ParsedQueryOptions,
-    ): Promise<PaginatedResponseDto<E>> {
-      checkRouteEnabled(routeConfigs.getPage);
-      const { page = 1, limit = 10, ...findQuery } = query;
-      return this.service.getPage(user, condition as QueryCondition<E>, {
-        ...(findQuery as FindQuery<E>),
-        page,
-        limit,
+    @BaseRoute('updateMany', config, ctx)
+    updateMany(
+      @ReqUser() u: IAuthUser,
+      @Body() b: { ids: string[]; data: U },
+    ): Promise<BulkResult> {
+      const w = scopedIds(this.service, config, b.ids, u);
+      return this.service.updateMany(w, b.data, { user: u });
+    }
+
+    @BaseRoute('deleteOne', config, ctx)
+    deleteOne(@ReqUser() u: IAuthUser, @Query() raw: RawQuery): Promise<void> {
+      return this.service.deleteOne(parseQuery(raw, config, u).where, {
+        user: u,
       });
     }
 
-    @ApiGet('one', entityType)
-    async getOne(
-      @ReqUser() user: IAuthUser,
-      @RequestCondition(ConditionDto, true) condition: CD,
-      @RequestQuery() query: ParsedQueryOptions,
-    ): Promise<E | null> {
-      checkRouteEnabled(routeConfigs.getOne);
-      return this.service.getOne(
-        user,
-        condition as QueryCondition<E>,
-        query as FindQuery<E>,
-      );
+    @BaseRoute('deleteMany', config, ctx)
+    deleteMany(
+      @ReqUser() u: IAuthUser,
+      @Body() b: DeleteManyByIdsDto,
+    ): Promise<BulkResult> {
+      const w = scopedIds(this.service, config, b.ids, u);
+      return this.service.deleteMany(w, { user: u });
     }
 
-    @Get(':id')
-    @ApiOkResponse({
-      description: 'OK',
-      type: entityType,
-    })
-    @ApiResponse({
-      status: HttpStatus.NOT_FOUND,
-      description: 'Not Found',
-    })
-    @ApiQueryOptions('one')
-    async getById(
-      @ReqUser() user: IAuthUser,
+    @BaseRoute('updateById', config, ctx)
+    updateById(
+      @ReqUser() u: IAuthUser,
       @Param('id') id: string,
-      @RequestQuery() query: ParsedQueryOptions,
-    ): Promise<E | null> {
-      checkRouteEnabled(routeConfigs.getById);
-      return this.service.getById(user, id, query as FindQuery<E>);
+      @Body() b: U,
+    ): Promise<E> {
+      const w = scopedId(this.service, config, id, u);
+      return w
+        ? this.service.updateOne(w, b, { user: u })
+        : this.service.updateById(id, b, { user: u });
     }
 
-    @Put('one')
-    @ApiOkResponse({
-      description: 'OK',
-      type: entityType,
-    })
-    @ApiResponse({
-      status: HttpStatus.NOT_FOUND,
-      description: 'Not Found',
-    })
-    @ApiBody({ type: UpdateDto })
-    @ApiCondition(true)
-    @UsePipes(validationPipes.update)
-    async updateOne(
-      @ReqUser() user: IAuthUser,
-      @RequestCondition(ConditionDto, true) condition: CD,
-      @Body() update: U,
-    ): Promise<E | null> {
-      checkRouteEnabled(routeConfigs.updateOne);
-      return this.service.updateOne(
-        user,
-        condition as QueryCondition<E>,
-        update as UpdateData<E>,
-      );
-    }
-
-    @Put(':id')
-    @ApiOkResponse({
-      description: 'OK',
-      type: entityType,
-    })
-    @ApiResponse({
-      status: HttpStatus.NOT_FOUND,
-      description: 'Not Found',
-    })
-    @ApiBody({ type: UpdateDto })
-    @UsePipes(validationPipes.update)
-    async updateById(
-      @ReqUser() user: IAuthUser,
-      @Param('id') id: string,
-      @Body() body: U,
-    ): Promise<E | null> {
-      checkRouteEnabled(routeConfigs.updateById);
-      return this.service.updateById(user, id, body as UpdateData<E>);
-    }
-
-    @Put('bulk')
-    @ApiOkResponse({ description: 'OK' })
-    @ApiBody({ type: UpdateManyIdsDto })
-    @UsePipes(validationPipes.updateManyByIds)
-    async updateByIds(
-      @ReqUser() user: IAuthUser,
-      @Body() body: { ids: string[]; update: U },
-    ): Promise<{ affected: number }> {
-      checkRouteEnabled(routeConfigs.updateByIds);
-      return this.service.updateManyByIds(
-        user,
-        body.ids,
-        body.update as UpdateData<E>,
-      );
-    }
-
-    @Delete('one')
-    @HttpCode(HttpStatus.NO_CONTENT)
-    @ApiResponse({
-      status: HttpStatus.NO_CONTENT,
-      description: 'No Content',
-    })
-    @ApiResponse({
-      status: HttpStatus.NOT_FOUND,
-      description: 'Not Found',
-    })
-    @ApiCondition(true)
-    async deleteOne(
-      @ReqUser() user: IAuthUser,
-      @RequestCondition(ConditionDto, true) condition: CD,
-    ): Promise<void> {
-      checkRouteEnabled(routeConfigs.deleteOne);
-      await this.service.deleteOne(user, condition as QueryCondition<E>);
-    }
-
-    @Delete(':id')
-    @HttpCode(HttpStatus.NO_CONTENT)
-    @ApiResponse({
-      status: HttpStatus.NO_CONTENT,
-      description: 'No Content',
-    })
-    @ApiResponse({
-      status: HttpStatus.NOT_FOUND,
-      description: 'Not Found',
-    })
-    async deleteById(
-      @ReqUser() user: IAuthUser,
+    @BaseRoute('deleteById', config, ctx)
+    deleteById(
+      @ReqUser() u: IAuthUser,
       @Param('id') id: string,
     ): Promise<void> {
-      checkRouteEnabled(routeConfigs.deleteById);
-      await this.service.deleteById(user, id);
-    }
-
-    @Delete('bulk')
-    @ApiOkResponse({ description: 'OK' })
-    @ApiBody({ type: DeleteManyByIdsDto })
-    @UsePipes(validationPipes.deleteManyByIds)
-    async deleteByIds(
-      @ReqUser() user: IAuthUser,
-      @Body() body: DeleteManyByIdsDto,
-    ): Promise<{ deleted: number }> {
-      checkRouteEnabled(routeConfigs.deleteByIds);
-      return this.service.deleteManyByIds(user, body.ids);
+      const w = scopedId(this.service, config, id, u);
+      return w
+        ? this.service.deleteOne(w, { user: u })
+        : this.service.deleteById(id, { user: u });
     }
   }
 
-  Object.defineProperty(BaseControllerHost, 'name', {
-    value: `${entityType.name}BaseController`,
+  Object.defineProperty(CrudControllerHost, 'name', {
+    value: `${config.entity.name}BaseController`,
   });
-
-  applyRouteMetadata(
-    BaseControllerHost,
-    routeConfigs,
-    controllerOptions?.defaultRoles,
-  );
-
-  return BaseControllerHost;
+  return CrudControllerHost;
 }
 
-export const BaseControllerFactory = BaseController;
+export function BaseController<
+  E extends BaseEntity,
+  C extends object = Partial<E>,
+  U extends object = Partial<E>,
+  CD extends object = Partial<E>,
+  I extends object = C,
+>(
+  rawConfig: BaseControllerConfig<E, C, U, CD, I>,
+): Type<{ readonly service: BaseService<E, C, U> }> {
+  const importEnabled = Boolean(resolveImportConfig(rawConfig.import));
+  const exportEnabled = Boolean(resolveExportConfig(rawConfig.export));
+  if (importEnabled && !rawConfig.dto?.import) {
+    throw new Error(
+      `BaseController(${rawConfig.entity.name}) bật import nhưng thiếu khai báo dto.import.`,
+    );
+  }
+
+  const config: BaseControllerConfig<E, C, U, CD, I> = {
+    ...rawConfig,
+    softDelete: Boolean(rawConfig.softDelete),
+  };
+
+  const CreateDto = (config.dto?.create ?? EmptyDto) as Type<C>;
+  const UpdateDto = (config.dto?.update ?? EmptyDto) as Type<U>;
+  const ConditionDto = config.dto?.condition as Type<unknown> | undefined;
+  const BulkUpdateDto = createBulkUpdateDto(UpdateDto, config.entity.name);
+  const extraModels: Type<unknown>[] = [
+    config.entity,
+    ...(ConditionDto ? [ConditionDto] : []),
+    ...(config.dto?.import ? [config.dto.import] : []),
+  ];
+
+  const CrudHost = createCrudHost(
+    config,
+    {
+      entity: config.entity,
+      CreateDto,
+      UpdateDto,
+      BulkUpdateDto,
+      ConditionDto,
+    },
+    extraModels,
+  );
+
+  return importEnabled || exportEnabled
+    ? mountExchangeRoutes(CrudHost, config)
+    : CrudHost;
+}

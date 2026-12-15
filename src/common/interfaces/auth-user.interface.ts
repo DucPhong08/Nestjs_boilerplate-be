@@ -1,10 +1,14 @@
-/**
- * Interface representing the authenticated user context.
- * Decouples foundational layers (infra, common guards/decorators) from the concrete User entity.
- */
+import type { Role } from '@/common/constants/role.constant';
+
 export interface IAuthUser {
-  id?: string;
-  email?: string;
-  roles?: string[];
-  [key: string]: any;
+  id: string;
+  email: string;
+  role: Role;
+  sessionId: string;
+}
+
+declare global {
+  namespace Express {
+    interface User extends IAuthUser {}
+  }
 }

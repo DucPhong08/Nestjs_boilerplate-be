@@ -1,22 +1,31 @@
-import { Injectable, NestMiddleware, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Injectable, Logger, type NestMiddleware } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
+import { runWithRequestId } from '../context/request-trace';
+
+const SAFE_REQ_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 
 @Injectable()
 export class RequestLoggingMiddleware implements NestMiddleware {
   private readonly logger = new Logger('HTTP');
 
   use(request: Request, response: Response, next: NextFunction): void {
+    const incoming = request.headers['x-request-id'];
+    const rawId = Array.isArray(incoming) ? incoming[0] : incoming;
+    const requestId =
+      rawId && SAFE_REQ_ID_RE.test(rawId) ? rawId : randomUUID();
+
+    response.setHeader('X-Request-Id', requestId);
     const startedAt = process.hrtime.bigint();
 
     response.on('finish', () => {
-      const durationInMs =
+      const durationMs =
         Number(process.hrtime.bigint() - startedAt) / 1_000_000;
-
       this.logger.log(
-        `${request.method} ${request.originalUrl} ${response.statusCode} ${durationInMs.toFixed(2)}ms`,
+        `[${requestId}] ${request.method} ${request.originalUrl} ${response.statusCode} ${durationMs.toFixed(2)}ms`,
       );
     });
 
-    next();
+    runWithRequestId(requestId, next);
   }
 }

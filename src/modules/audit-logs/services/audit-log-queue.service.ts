@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bull';
 import type { Queue } from 'bull';
 import { QueueName, AuditLogJob } from '@/common/constants/queue.constant';
@@ -11,14 +11,13 @@ export class AuditLogQueueService {
   private readonly logger = new Logger(AuditLogQueueService.name);
 
   constructor(
-    @Inject(AuditLogService)
     private readonly auditLogService: AuditLogService,
     @Optional()
     @InjectQueue(QueueName.AUDIT_LOG)
     private readonly auditQueue?: Queue<AuditLogJobPayload>,
   ) {}
 
-  push(data: LogActionData): void {
+  dispatch(data: LogActionData): void {
     if (this.auditQueue) {
       this.auditQueue
         .add(
@@ -32,12 +31,12 @@ export class AuditLogQueueService {
           },
         )
         .catch((error) => {
-          this.logger.error('Failed to push audit log to Bull Queue:', error);
+          this.logger.error('Failed to dispatch audit log to queue:', error);
         });
     } else {
       this.auditLogService.log(data).catch((error) => {
         this.logger.error(
-          `Ghi audit log trực tiếp thất bại: ${(error as Error).message}`,
+          `Direct audit log write failed: ${(error as Error).message}`,
         );
       });
     }

@@ -11,8 +11,32 @@ services:
     env_file:
       - .env
     depends_on:
-      - mongo
-      - redis
+      postgres:
+        condition: service_healthy
+      mongo:
+        condition: service_started
+      redis:
+        condition: service_started
+    networks:
+      - app_network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: hoc_tap_postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${DB_MAIN_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${DB_MAIN_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_MAIN_DATABASE:-app}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_MAIN_USERNAME:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     networks:
       - app_network
 
@@ -21,7 +45,7 @@ services:
     container_name: hoc_tap_mongo
     restart: unless-stopped
     ports:
-      - "127.0.0.1:27017:27017" # Chỉ bind localhost trên server để đảm bảo an toàn
+      - "127.0.0.1:27017:27017"
     env_file:
       - .env
     volumes:
@@ -33,9 +57,6 @@ services:
     image: redis:7-alpine
     container_name: hoc_tap_redis
     restart: unless-stopped
-    # Không cần map port ra ngoài host để tránh xung đột cổng 6379, app vẫn gọi redis:6379 nội bộ bình thường
-    # ports:
-    #   - "127.0.0.1:6379:6379"
     command: redis-server --maxmemory 100mb --maxmemory-policy allkeys-lru
     volumes:
       - redis_data:/data
@@ -43,6 +64,7 @@ services:
       - app_network
 
 volumes:
+  postgres_data:
   mongo_data:
   redis_data:
 

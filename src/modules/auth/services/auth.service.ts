@@ -1,322 +1,222 @@
+import { Injectable } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
+import { AppError } from '@/common/errors/app.error';
+import { AuditLogQueueService } from '@/modules/audit-logs/services/audit-log-queue.service';
+import type { User } from '@/modules/users/entities/user.entity';
+import { UserService } from '@/modules/users/services/user.service';
 import {
-  BadRequestException,
-  Injectable,
-  UnauthorizedException,
-  Optional,
-  Logger,
-} from '@nestjs/common';
-import { UserRepository } from '@/modules/users/repositories/user.repository';
-import { User } from '@/modules/users/entities/user.entity';
-import { PasswordService } from './password.service';
+  AuthProvider,
+  type AuthResult,
+  type AuthUserProfile,
+  type OAuthProfile,
+  type RequestMeta,
+  type TokenPair,
+} from '../auth.types';
+import type { LoginDto } from '../dto/login.dto';
+import type { RegisterDto } from '../dto/register.dto';
 import { SessionService } from './session.service';
-import {
-  AuthUserProfile,
-  OAuthProfile,
-} from '../interfaces/oauth-profile.interface';
-import { AuthProvider } from '../enums/auth-provider.enum';
-import { Role } from '@/common/constants/role.constant';
-import { AuditLogService } from '@/modules/audit-logs/services/audit-log.service';
-import { AuthResult, TokenPair } from '../types/auth-result.type';
+
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCK_DURATION_MS = 15 * 60 * 1000;
+const DUMMY_BCRYPT_HASH =
+  '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+
+function assertNotLocked(user: User): void {
+  if (user.lockedUntil && user.lockedUntil > new Date()) {
+    const mins = Math.max(
+      1,
+      Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000),
+    );
+    throw AppError.unauthorized(
+      `error-account-locked-try-again-in-${mins}-minutes`,
+    );
+  }
+}
 
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
-
   constructor(
-    private readonly userRepository: UserRepository,
-    private readonly passwordService: PasswordService,
+    private readonly userService: UserService,
     private readonly sessionService: SessionService,
-    @Optional() private readonly auditLogService?: AuditLogService,
+    private readonly auditQueue: AuditLogQueueService,
   ) {}
 
-  // Đăng ký tài khoản mới bằng email và mật khẩu
-  async register(
-    email: string,
-    password: string,
-    firstName: string,
-    lastName: string,
-    ipAddress?: string,
-    userAgent?: string,
-  ): Promise<AuthResult> {
-    const emailNorm = email.toLowerCase().trim();
-
-    if (!password || password.length < 8) {
-      throw new BadRequestException('error-password-too-short');
-    }
-
-    const emailExists = await this.userRepository.exists({ email: emailNorm });
-    if (emailExists) {
-      throw new BadRequestException('error-user-exist');
-    }
-
-    const hashedPassword = await this.passwordService.hash(password);
-
-    const user = await this.userRepository.create({
-      email: emailNorm,
-      password: hashedPassword,
-      firstName,
-      lastName,
-      isActive: true,
-      provider: AuthProvider.LOCAL,
-      role: Role.USER,
+  async register(dto: RegisterDto, meta?: RequestMeta): Promise<AuthResult> {
+    const user = await this.userService.create({
+      email: dto.email,
+      password: dto.password,
+      firstName: dto.firstName,
+      lastName: dto.lastName,
     });
-
-    const { tokens } = await this.sessionService.create(
+    return this.openSession(
       user,
-      ipAddress,
-      userAgent,
+      'USER_REGISTERED',
+      'Đăng ký tài khoản mới thành công',
+      meta,
     );
-
-    if (this.auditLogService) {
-      void this.auditLogService
-        .log({
-          action: 'USER_REGISTERED',
-          entityType: 'User',
-          entityId: user.id,
-          userId: user.id,
-          userEmail: user.email,
-          ipAddress,
-          userAgent,
-          description: 'Đăng ký tài khoản mới thành công',
-        })
-        .catch((err) => this.logger.error(`Lỗi audit log: ${err.message}`));
-    }
-
-    return {
-      ...tokens,
-      user: this.formatUser(user),
-    };
   }
 
-  // Đăng nhập tài khoản, kiểm tra khóa tài khoản và sinh phiên
-  async login(
-    email: string,
-    password: string,
-    ipAddress?: string,
-    userAgent?: string,
-  ): Promise<AuthResult> {
-    const emailNorm = email.toLowerCase().trim();
-    const user = await this.userRepository.getOne({ email: emailNorm });
+  async login(dto: LoginDto, meta?: RequestMeta): Promise<AuthResult> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.userService.findOne({ email });
 
-    // Tránh user enumeration: luôn trả lỗi chung nếu không tìm thấy hoặc sai provider
     if (!user?.password || user.provider !== AuthProvider.LOCAL) {
-      this.logFailedLogin(emailNorm, ipAddress, userAgent);
-      throw new UnauthorizedException('error-invalid-credentials');
+      await bcrypt.compare(dto.password, DUMMY_BCRYPT_HASH).catch(() => false);
+      this.auditQueue.dispatch({
+        action: 'LOGIN_FAILED',
+        entityType: 'User',
+        entityId: 'unknown',
+        uId: 'unknown',
+        uEmail: email,
+        ...meta,
+        description: 'Đăng nhập thất bại: thông tin xác thực không đúng',
+      });
+      throw AppError.unauthorized('error-invalid-credentials');
     }
 
-    // Kiểm tra nếu tài khoản đang bị tạm khóa
-    if (user.lockedUntil && new Date(user.lockedUntil) > new Date()) {
-      const remainingMinutes = Math.max(
-        1,
-        Math.ceil(
-          (new Date(user.lockedUntil).getTime() - Date.now()) / (60 * 1000),
-        ),
-      );
-      throw new UnauthorizedException(
-        `error-account-locked-try-again-in-${remainingMinutes}-minutes`,
-      );
-    }
+    assertNotLocked(user);
 
-    const isPasswordValid = await this.passwordService.compare(
-      password,
-      user.password,
-    );
+    const matched = await bcrypt
+      .compare(dto.password, user.password)
+      .catch(() => false);
 
-    // Xử lý đếm số lần sai mật khẩu để khóa 15 phút nếu sai quá 5 lần
-    if (!isPasswordValid) {
-      const attempts = (user.failedLoginAttempts || 0) + 1;
-      const updatePayload: Partial<User> = { failedLoginAttempts: attempts };
-      if (attempts >= 5) {
-        updatePayload.lockedUntil = new Date(Date.now() + 15 * 60 * 1000);
-      }
-      await this.userRepository.updateById(user.id, updatePayload);
-      this.logFailedLogin(emailNorm, ipAddress, userAgent, user.id);
-      throw new UnauthorizedException('error-invalid-credentials');
+    if (!matched) {
+      const lockAt = new Date(Date.now() + LOCK_DURATION_MS);
+      await this.userService.recordFailedLogin(
+        user.id,
+        MAX_LOGIN_ATTEMPTS,
+        lockAt,
+      );
+      this.auditQueue.dispatch({
+        action: 'LOGIN_FAILED',
+        entityType: 'User',
+        entityId: user.id,
+        uId: user.id,
+        uEmail: email,
+        ...meta,
+        description: 'Đăng nhập thất bại: thông tin xác thực không đúng',
+      });
+      throw AppError.unauthorized('error-invalid-credentials');
     }
 
     if (!user.isActive) {
-      throw new UnauthorizedException('error-user-disabled');
+      throw AppError.unauthorized('error-user-disabled');
     }
 
-    // Reset bộ đếm số lần đăng nhập sai khi thành công
-    if ((user.failedLoginAttempts ?? 0) > 0 || user.lockedUntil) {
-      await this.userRepository.updateById(user.id, {
-        failedLoginAttempts: 0,
-        lockedUntil: undefined,
-      });
+    if (user.failedLoginAttempts > 0 || user.lockedUntil) {
+      await this.userService.resetLoginAttempts(user.id);
     }
 
-    const { tokens } = await this.sessionService.create(
+    return this.openSession(
       user,
-      ipAddress,
-      userAgent,
+      'LOGIN_SUCCESS',
+      'Đăng nhập thành công',
+      meta,
     );
-
-    if (this.auditLogService) {
-      void this.auditLogService
-        .log({
-          action: 'LOGIN_SUCCESS',
-          entityType: 'User',
-          entityId: user.id,
-          userId: user.id,
-          userEmail: user.email,
-          ipAddress,
-          userAgent,
-          description: 'Đăng nhập thành công',
-        })
-        .catch((err) => this.logger.error(`Lỗi audit log: ${err.message}`));
-    }
-
-    return {
-      ...tokens,
-      user: this.formatUser(user),
-    };
   }
 
-  // Làm mới access token từ refresh token
-  async refreshToken(
-    refreshToken: string,
-    ipAddress?: string,
-    userAgent?: string,
-  ): Promise<TokenPair> {
-    return this.sessionService.rotate(refreshToken, ipAddress, userAgent);
+  refresh(refreshToken: string, meta?: RequestMeta): Promise<TokenPair> {
+    return this.sessionService.rotate(refreshToken, meta);
   }
 
-  // Đăng xuất phiên hiện tại
   async logout(
     sessionId: string,
     userId: string,
-    ipAddress?: string,
-    userAgent?: string,
+    meta?: RequestMeta,
   ): Promise<{ success: boolean }> {
     await this.sessionService.revoke(sessionId);
-
-    if (this.auditLogService) {
-      void this.auditLogService
-        .log({
-          action: 'LOGOUT',
-          entityType: 'Session',
-          entityId: sessionId,
-          userId,
-          ipAddress,
-          userAgent,
-          description: 'Đăng xuất và hủy phiên làm việc',
-        })
-        .catch((err) => this.logger.error(`Lỗi audit log: ${err.message}`));
-    }
-
+    this.auditQueue.dispatch({
+      action: 'LOGOUT',
+      entityType: 'Session',
+      entityId: sessionId,
+      uId: userId,
+      ...meta,
+      description: 'Đăng xuất và hủy phiên làm việc',
+    });
     return { success: true };
   }
 
-  // Đăng xuất khỏi toàn bộ các thiết bị
   async logoutAll(
     userId: string,
-    currentSessionId?: string,
-    ipAddress?: string,
-    userAgent?: string,
+    exceptSessionId?: string,
+    meta?: RequestMeta,
   ): Promise<{ success: boolean; revokedCount: number }> {
-    const count = await this.sessionService.revokeAll(userId, currentSessionId);
-
-    if (this.auditLogService) {
-      void this.auditLogService
-        .log({
-          action: 'ALL_SESSIONS_REVOKED',
-          entityType: 'User',
-          entityId: userId,
-          userId,
-          ipAddress,
-          userAgent,
-          description: `Đã hủy toàn bộ phiên làm việc (số lượng: ${count})`,
-        })
-        .catch((err) => this.logger.error(`Lỗi audit log: ${err.message}`));
-    }
-
-    return { success: true, revokedCount: count };
-  }
-
-  // Lấy thông tin người dùng từ id
-  async getUser(userId: string): Promise<AuthUserProfile> {
-    const user = await this.userRepository.getById(userId);
-
-    if (!user) {
-      throw new UnauthorizedException('error-user-not-found');
-    }
-
-    return this.formatUser(user);
-  }
-
-  // Đăng nhập hoặc tạo mới người dùng qua OAuth (Google/Facebook)
-  async validateOAuthUser(
-    profile: OAuthProfile,
-    ipAddress?: string,
-    userAgent?: string,
-  ): Promise<AuthResult> {
-    const emailNorm = profile.email.toLowerCase().trim();
-    let user = await this.userRepository.getOne({ email: emailNorm });
-
-    if (user) {
-      user = (await this.userRepository.updateById(user.id, {
-        provider: profile.provider,
-        avatar: profile.avatar,
-      }))!;
-    } else {
-      user = await this.userRepository.create({
-        email: emailNorm,
-        firstName: profile.firstName,
-        lastName: profile.lastName,
-        provider: profile.provider,
-        avatar: profile.avatar,
-        isActive: true,
-        role: Role.USER,
-      });
-    }
-
-    const { tokens } = await this.sessionService.create(
-      user,
-      ipAddress,
-      userAgent,
+    const revokedCount = await this.sessionService.revokeAll(
+      userId,
+      exceptSessionId,
     );
-
-    return {
-      ...tokens,
-      user: this.formatUser(user),
-    };
+    this.auditQueue.dispatch({
+      action: 'ALL_SESSIONS_REVOKED',
+      entityType: 'User',
+      entityId: userId,
+      uId: userId,
+      ...meta,
+      description: `Đã hủy toàn bộ phiên làm việc (số lượng: ${revokedCount})`,
+    });
+    return { success: true, revokedCount };
   }
 
-  // Chuẩn hóa dữ liệu user trả về client
-  formatUser(user: User): AuthUserProfile {
+  async me(userId: string): Promise<AuthUserProfile> {
+    const user = await this.userService.findById(userId);
+    if (!user) throw AppError.unauthorized('error-user-not-found');
+    return this.toProfile(user);
+  }
+
+  async loginOAuth(
+    profile: OAuthProfile,
+    meta?: RequestMeta,
+  ): Promise<AuthResult> {
+    const email = profile.email?.trim().toLowerCase();
+    if (!email) throw AppError.unauthorized('error-invalid-credentials');
+
+    let user = await this.userService.findOne({ email }, { withDeleted: true });
+    if (user) {
+      if (user.deletedAt || !user.isActive) {
+        throw AppError.unauthorized('error-user-disabled');
+      }
+      assertNotLocked(user);
+      user = await this.userService.syncOAuthAvatar(user.id, profile.avatar);
+    } else {
+      user = await this.userService.createOAuthUser(email, profile);
+    }
+
+    return this.openSession(
+      user,
+      'OAUTH_LOGIN_SUCCESS',
+      `Đăng nhập OAuth (${profile.provider}) thành công`,
+      meta,
+    );
+  }
+
+  private async openSession(
+    user: User,
+    action: string,
+    description: string,
+    meta?: RequestMeta,
+  ): Promise<AuthResult> {
+    const { tokens } = await this.sessionService.create(user, meta);
+    this.auditQueue.dispatch({
+      action,
+      entityType: 'User',
+      entityId: user.id,
+      uId: user.id,
+      uEmail: user.email,
+      ...meta,
+      description,
+    });
+    return { ...tokens, user: this.toProfile(user) };
+  }
+
+  private toProfile(user: User): AuthUserProfile {
     return {
       id: user.id,
       email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,
-      roles: user.roles,
-      provider: user.provider ?? AuthProvider.LOCAL,
+      role: user.role,
+      provider: user.provider,
       avatar: user.avatar,
       isActive: user.isActive,
     };
-  }
-
-  // Ghi log đăng nhập thất bại
-  private logFailedLogin(
-    email: string,
-    ipAddress?: string,
-    userAgent?: string,
-    userId?: string,
-  ): void {
-    if (this.auditLogService) {
-      void this.auditLogService
-        .log({
-          action: 'LOGIN_FAILED',
-          entityType: 'User',
-          entityId: userId ?? 'unknown',
-          userId: userId ?? 'unknown',
-          userEmail: email,
-          ipAddress,
-          userAgent,
-          description: 'Đăng nhập thất bại: thông tin xác thực không đúng',
-        })
-        .catch((err) => this.logger.error(`Lỗi audit log: ${err.message}`));
-    }
   }
 }

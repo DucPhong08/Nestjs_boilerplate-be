@@ -1,4 +1,5 @@
-import { Entity, Property, ManyToOne, Index } from '@mikro-orm/core';
+import { Entity, Index, ManyToOne, Property, type Opt } from '@mikro-orm/core';
+import { Exclude } from 'class-transformer';
 import { BaseEntity } from '@/common/entity/base.entity';
 import { User } from '@/modules/users/entities/user.entity';
 
@@ -9,11 +10,12 @@ export class SessionEntity extends BaseEntity {
   @ManyToOne(() => User, { deleteRule: 'cascade' })
   user!: User;
 
-  @Property({ length: 128 })
+  @Exclude()
+  @Property({ length: 128, hidden: true })
   refreshTokenHash!: string;
 
   @Property({ default: false })
-  isRevoked: boolean = false;
+  isRevoked: Opt<boolean> = false;
 
   @Property({ nullable: true })
   revokedAt?: Date;

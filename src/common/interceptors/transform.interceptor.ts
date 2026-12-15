@@ -1,18 +1,16 @@
 import {
+  CallHandler,
+  ExecutionContext,
   Injectable,
   NestInterceptor,
-  ExecutionContext,
-  CallHandler,
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 
 export interface TransformResponse<T> {
-  success: boolean;
+  success: true;
   data: T;
 }
-
-export type Response<T> = TransformResponse<T>;
 
 @Injectable()
 export class TransformInterceptor<T> implements NestInterceptor<
@@ -20,14 +18,9 @@ export class TransformInterceptor<T> implements NestInterceptor<
   TransformResponse<T>
 > {
   intercept(
-    context: ExecutionContext,
-    next: CallHandler,
+    _context: ExecutionContext,
+    next: CallHandler<T>,
   ): Observable<TransformResponse<T>> {
-    return next.handle().pipe(
-      map((data) => ({
-        success: true,
-        data,
-      })),
-    );
+    return next.handle().pipe(map((data: T) => ({ success: true, data })));
   }
 }

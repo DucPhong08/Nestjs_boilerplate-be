@@ -1,52 +1,70 @@
-import { Entity, Property, Index } from '@mikro-orm/core';
-import { IsString, Allow } from 'class-validator';
+import { Entity, Index, Property } from '@mikro-orm/core';
 import { BaseEntity } from '@/common/entity/base.entity';
 
 @Entity({ tableName: 'audit_logs' })
-@Index({ properties: ['userId', 'createdAt'] })
+@Index({ properties: ['uId', 'createdAt'] })
 @Index({ properties: ['action', 'createdAt'] })
 export class AuditLog extends BaseEntity {
-  @IsString()
-  @Property({})
+  @Property()
   action!: string;
 
-  @IsString()
-  @Property({})
-  entityType!: string;
-
-  @IsString()
-  @Property({})
-  entityId!: string;
-
-  @Allow()
-  @Property({ type: 'json', nullable: true })
-  changes?: Record<string, any>;
-
-  @IsString()
-  @Property({})
-  userId!: string;
-
-  @IsString()
   @Property({ nullable: true })
-  userEmail?: string;
+  entityType?: string;
 
-  @IsString()
+  @Property({ nullable: true })
+  entityId?: string;
+
+  @Property({ nullable: true })
+  sourceId?: string;
+
+  @Property({ type: 'json', nullable: true })
+  changes?: Record<string, unknown>;
+
+  @Property({ nullable: true })
+  uId?: string;
+
+  @Property({ nullable: true })
+  uCode?: string;
+
+  @Property({ nullable: true })
+  uName?: string;
+
+  @Property({ nullable: true })
+  uEmail?: string;
+
   @Property({ nullable: true })
   ipAddress?: string;
 
-  @IsString()
   @Property({ nullable: true })
   userAgent?: string;
 
-  @IsString()
   @Property({ nullable: true })
   endpoint?: string;
 
-  @IsString()
   @Property({ nullable: true })
   method?: string;
 
-  @IsString()
+  @Property({ nullable: true })
+  requestType?: string;
+
   @Property({ type: 'text', nullable: true })
   description?: string;
+
+  @Property({ type: 'json', nullable: true })
+  metadata?: Record<string, unknown>;
+
+  @Property({ type: 'json', nullable: true })
+  data?: unknown;
+
+  @Property({ type: 'json', nullable: true })
+  query?: unknown;
+
+  @Property({ type: 'json', nullable: true })
+  param?: unknown;
+
+  @Property({ type: 'json', nullable: true })
+  response?: unknown;
+
+  @Property({ type: 'json', nullable: true })
+  error?: unknown;
 }

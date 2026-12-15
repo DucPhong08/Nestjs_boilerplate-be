@@ -41,8 +41,9 @@ export class AuditLogProcessor {
   }
 
   @OnQueueError()
-  onError(err: any): void {
-    this.logger.verbose(`Audit queue: ${err?.message || String(err)}`);
+  onError(err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    this.logger.verbose(`Audit queue: ${msg}`);
   }
 
   @OnQueueFailed()

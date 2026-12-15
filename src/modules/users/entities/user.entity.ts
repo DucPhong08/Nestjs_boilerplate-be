@@ -1,109 +1,61 @@
 import {
-  Entity,
-  Property,
   BeforeCreate,
   BeforeUpdate,
-  OneToMany,
   Collection,
+  Entity,
+  Enum,
+  OneToMany,
+  Property,
+  type Opt,
 } from '@mikro-orm/core';
-import {
-  IsEmail,
-  IsString,
-  MaxLength,
-  IsOptional,
-  IsBoolean,
-  IsEnum,
-} from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Exclude } from 'class-transformer';
 import { BaseEntity } from '@/common/entity/base.entity';
-import { AuthProvider } from '@/modules/auth/enums/auth-provider.enum';
 import { Role } from '@/common/constants/role.constant';
+import { AuthProvider } from '@/modules/auth/auth.types';
 import type { SessionEntity } from '@/modules/auth/entities/session.entity';
 
 @Entity({ tableName: 'users' })
 export class User extends BaseEntity {
-  @ApiProperty()
-  @IsEmail()
-  @MaxLength(150)
-  @Property({ unique: true })
+  @Property({ unique: true, length: 150 })
   email!: string;
 
-  @ApiProperty()
-  @IsString()
-  @MaxLength(150)
-  @Property({})
+  @Property({ length: 150 })
   firstName!: string;
 
-  @ApiProperty()
-  @IsString()
-  @MaxLength(150)
-  @Property({})
+  @Property({ length: 150 })
   lastName!: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @Exclude()
+  @Exclude({ toPlainOnly: true })
   @Property({ nullable: true, hidden: true })
   password?: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  @Property({ nullable: true })
+  @Property({ nullable: true, length: 500 })
   avatar?: string;
 
-  @ApiProperty({ enum: Role })
-  @IsEnum(Role)
-  @Property({ default: Role.USER })
-  role: Role = Role.USER;
+  @Enum({ items: () => Role, default: Role.USER })
+  role: Opt<Role> = Role.USER;
 
-  @ApiProperty()
-  @IsEnum(AuthProvider)
-  @Property({ default: AuthProvider.LOCAL })
-  provider: AuthProvider = AuthProvider.LOCAL;
+  @Enum({ items: () => AuthProvider, default: AuthProvider.LOCAL })
+  provider: Opt<AuthProvider> = AuthProvider.LOCAL;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
   @Property({ default: true })
-  isActive = true;
+  isActive: Opt<boolean> = true;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @Property({ nullable: true, default: 0 })
-  failedLoginAttempts = 0;
+  @Property({ default: 0 })
+  failedLoginAttempts: Opt<number> = 0;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @Property({ nullable: true })
-  lockedUntil?: Date;
+  @Property({ type: 'timestamptz', nullable: true, default: null })
+  lockedUntil?: Opt<Date> | null = null;
 
-  // --- Relations ---
   @Exclude()
   @OneToMany('SessionEntity', (session: SessionEntity) => session.user)
   sessions = new Collection<SessionEntity>(this);
 
-  // --- Runtime Property ---
-  @Exclude()
-  sessionId?: string;
-
-  // --- Lifecycle Hooks ---
   @BeforeCreate()
   @BeforeUpdate()
   normalizeEmail(): void {
     if (this.email) {
-      this.email = this.email.toLowerCase().trim();
+      this.email = this.email.trim().toLowerCase();
     }
-  }
-
-  // --- Computed Getters ---
-  get roleCode(): string {
-    return this.role;
-  }
-
-  get roles(): string[] {
-    return [this.role];
   }
 }

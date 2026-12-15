@@ -1,80 +1,61 @@
-import { Global, Injectable, Module, NestMiddleware } from '@nestjs/common';
 import {
-  MikroOrmModule,
-  MikroOrmModuleOptions,
-  MikroOrmOptionsFactory,
-  InjectMikroORM,
-} from '@mikro-orm/nestjs';
-import { RequestContext, MikroORM } from '@mikro-orm/core';
+  Global,
+  Inject,
+  Injectable,
+  Module,
+  NestMiddleware,
+} from '@nestjs/common';
+import { MikroOrmModule, getMikroORMToken } from '@mikro-orm/nestjs';
+import { MikroORM, RequestContext } from '@mikro-orm/core';
+import { DB_ORMS } from './database.constants';
+import { DB_CONTEXT_NAMES, databaseOptions } from './database.options';
+import { entitiesOf } from './entity-registry';
 import { MigrationService } from './migration.service';
-import { DB_CONTEXTS } from '@/database/database.constants';
-import { DatabaseEnvReader } from './env/database-env';
-import { DatabaseContextRegistry } from './registration/database-context.registry';
-import { getEntitiesByContext } from './entity-registry.helper';
 
-@Injectable()
-class DatabaseConfigFactory implements MikroOrmOptionsFactory {
-  private readonly env = new DatabaseEnvReader();
-  private readonly registry = new DatabaseContextRegistry();
-
-  createMikroOrmOptions(contextName?: string): MikroOrmModuleOptions {
-    return {
-      ...this.env.buildOptions(this.registry.get(contextName!)),
-      contextName,
+const roots = DB_CONTEXT_NAMES.map((name) =>
+  MikroOrmModule.forRootAsync({
+    contextName: name,
+    useFactory: () => ({
+      ...databaseOptions(name),
+      contextName: name,
       autoLoadEntities: false,
       registerRequestContext: false,
-    };
-  }
-}
+    }),
+  }),
+);
+
+const features = DB_CONTEXT_NAMES.map((name) =>
+  MikroOrmModule.forFeature({ entities: entitiesOf(name), contextName: name }),
+);
+
+const ormsProvider = {
+  provide: DB_ORMS,
+  useFactory: (...orms: MikroORM[]) => orms,
+  inject: DB_CONTEXT_NAMES.map((name) => getMikroORMToken(name)),
+};
 
 @Injectable()
 export class MultiOrmMiddleware implements NestMiddleware {
-  constructor(
-    @InjectMikroORM(DB_CONTEXTS.MAIN) private readonly mainOrm: MikroORM,
-    @InjectMikroORM(DB_CONTEXTS.LOGS) private readonly logsOrm: MikroORM,
-  ) {}
+  constructor(@Inject(DB_ORMS) private readonly orms: MikroORM[]) {}
 
-  use(req: any, res: any, next: () => void) {
-    RequestContext.create([this.mainOrm.em, this.logsOrm.em], next);
+  use(_req: unknown, _res: unknown, next: () => void): void {
+    RequestContext.create(
+      this.orms.map((orm) => orm.em),
+      next,
+    );
   }
 }
 
-const mainEntitiesFeature = MikroOrmModule.forFeature({
-  entities: getEntitiesByContext(DB_CONTEXTS.MAIN),
-  contextName: DB_CONTEXTS.MAIN,
-});
-
-const logsEntitiesFeature = MikroOrmModule.forFeature({
-  entities: getEntitiesByContext(DB_CONTEXTS.LOGS),
-  contextName: DB_CONTEXTS.LOGS,
-});
-
 @Global()
 @Module({
-  imports: [
-    MikroOrmModule.forRootAsync({
-      useClass: DatabaseConfigFactory,
-      contextName: DB_CONTEXTS.MAIN,
-    }),
-    MikroOrmModule.forRootAsync({
-      useClass: DatabaseConfigFactory,
-      contextName: DB_CONTEXTS.LOGS,
-    }),
-    mainEntitiesFeature,
-    logsEntitiesFeature,
-  ],
-  providers: [
-    MigrationService,
-    MultiOrmMiddleware,
-    ...(mainEntitiesFeature.providers ?? []),
-    ...(logsEntitiesFeature.providers ?? []),
-  ],
+  imports: [...roots, ...features],
+  providers: [ormsProvider, MigrationService, MultiOrmMiddleware],
   exports: [
+    ormsProvider,
     MigrationService,
     MultiOrmMiddleware,
     MikroOrmModule,
-    ...(mainEntitiesFeature.exports ?? []),
-    ...(logsEntitiesFeature.exports ?? []),
+    ...features,
   ],
 })
 export class MikroOrmDatabaseModule {}

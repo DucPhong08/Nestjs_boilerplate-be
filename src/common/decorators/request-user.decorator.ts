@@ -1,15 +1,10 @@
-import { createParamDecorator, ExecutionContext } from '@nestjs/common';
-import { Request } from 'express';
+import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
+import type { Request } from 'express';
 import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
 
-interface RequestWithUser extends Omit<Request, 'user'> {
-  user?: IAuthUser;
-}
-
 export const ReqUser = createParamDecorator(
-  (data: string | undefined, ctx: ExecutionContext) => {
-    const request = ctx.switchToHttp().getRequest<RequestWithUser>();
-    const user = request.user;
-    return data && user ? (user as Record<string, any>)[data] : user;
+  (field: keyof IAuthUser | undefined, ctx: ExecutionContext) => {
+    const { user } = ctx.switchToHttp().getRequest<Request>();
+    return field ? user?.[field] : user;
   },
 );

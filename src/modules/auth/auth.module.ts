@@ -1,35 +1,40 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { ConfigModule, ConfigService } from '@nestjs/config';
-import { JwtStrategy } from './strategies/jwt.strategy';
-import { GoogleStrategy } from './strategies/google.strategy';
-import { FacebookStrategy } from './strategies/facebook.strategy';
-import { UsersModule } from '../users/users.module';
-import type { AuthConfig } from '@/config/configuration';
 import type { StringValue } from 'ms';
-import { AuthService } from './services/auth.service';
+import { WS_AUTH_VERIFIER } from '@/common/interfaces/ws-auth.interface';
+import type { AuthConfig } from '@/config/configuration';
+import { RepositoryProvider } from '@/infra/repositories/common/repository';
+import { UsersModule } from '../users/users.module';
 import { AuthController } from './controllers/auth.controller';
-import { PasswordService } from './services/password.service';
-import { TokenService } from './services/token.service';
+import { SessionEntity } from './entities/session.entity';
+import { SessionMikroRepository } from './repositories/session-mikro.repository';
+import { AuthService } from './services/auth.service';
 import { SessionService } from './services/session.service';
-import { SessionRepository } from './repositories/session.repository';
+import { JwtStrategy } from './strategies/jwt.strategy';
+import { FacebookStrategy, GoogleStrategy } from './strategies/oauth.strategy';
 
+@Global()
 @Module({
   imports: [
     UsersModule,
-    PassportModule.register({ defaultStrategy: 'jwt' }),
+    PassportModule.register({ defaultStrategy: 'jwt', session: false }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        const authConfig = config.get<AuthConfig>('auth');
+        const auth = config.get<AuthConfig>('auth');
         return {
-          secret: authConfig?.jwtSecret ?? 'default-secret',
+          secret: auth?.jwtSecret ?? 'dev-access-secret',
           signOptions: {
-            expiresIn: (authConfig?.jwtExpiresIn ?? '15m') as StringValue,
-            issuer: authConfig?.jwtIssuer ?? 'hoc-tap-auth',
-            audience: authConfig?.jwtAudience ?? 'hoc-tap-client',
+            expiresIn: (auth?.jwtExpiresIn ?? '15m') as StringValue,
+            issuer: auth?.jwtIssuer ?? 'hoc-tap-auth',
+            audience: auth?.jwtAudience ?? 'hoc-tap-client',
+          },
+          verifyOptions: {
+            issuer: auth?.jwtIssuer ?? 'hoc-tap-auth',
+            audience: auth?.jwtAudience ?? 'hoc-tap-client',
           },
         };
       },
@@ -37,35 +42,32 @@ import { SessionRepository } from './repositories/session.repository';
   ],
   controllers: [AuthController],
   providers: [
-    AuthService,
-    PasswordService,
-    TokenService,
+    RepositoryProvider(SessionEntity, SessionMikroRepository),
     SessionService,
-    SessionRepository,
+    { provide: WS_AUTH_VERIFIER, useExisting: SessionService },
+    AuthService,
     JwtStrategy,
     {
-      provide: 'GOOGLE_STRATEGY',
-      useFactory: (config: ConfigService, authService: AuthService) => {
-        const clientId = config.get<string>('oauth.google.clientId');
-        return clientId ? new GoogleStrategy(config, authService) : null;
-      },
-      inject: [ConfigService, AuthService],
+      provide: GoogleStrategy,
+      useFactory: (config: ConfigService) =>
+        config.get<string>('oauth.google.clientId')
+          ? new GoogleStrategy(config)
+          : null,
+      inject: [ConfigService],
     },
     {
-      provide: 'FACEBOOK_STRATEGY',
-      useFactory: (config: ConfigService, authService: AuthService) => {
-        const appId = config.get<string>('oauth.facebook.appId');
-        return appId ? new FacebookStrategy(config, authService) : null;
-      },
-      inject: [ConfigService, AuthService],
+      provide: FacebookStrategy,
+      useFactory: (config: ConfigService) =>
+        config.get<string>('oauth.facebook.clientId')
+          ? new FacebookStrategy(config)
+          : null,
+      inject: [ConfigService],
     },
   ],
   exports: [
     AuthService,
-    PasswordService,
-    TokenService,
     SessionService,
-    SessionRepository,
+    WS_AUTH_VERIFIER,
     JwtStrategy,
     PassportModule,
   ],

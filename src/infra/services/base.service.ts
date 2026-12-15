@@ -1,172 +1,81 @@
-import { Injectable } from '@nestjs/common';
-import type { EntityManager } from '@mikro-orm/core';
+import type { FilterQuery } from '@mikro-orm/core';
+import type { BaseEntity } from '@/common/entity/base.entity';
+import type { BaseRepository } from '@/infra/repositories/common/base-repository.interface';
 import type {
-  QueryCondition,
-  PaginationResult,
-  UpdateData,
-  FindQuery,
+  ActionContext,
+  BulkResult,
+  PageResult,
   QueryOptions,
-} from '@/common/interfaces/repository.interface';
-import type { IBaseRepository } from '@/common/interfaces/repository.interface';
-import { BaseEntity } from '@/common/entity/base.entity';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
+} from '@/infra/repositories/common/repository.types';
 
-@Injectable()
 export abstract class BaseService<
   E extends BaseEntity,
-  TContext = EntityManager,
-  TCreate = Partial<E>,
-  TUpdate = UpdateData<E>,
-  TCondition = QueryCondition<E>,
+  C extends object = Partial<E>,
+  U extends object = Partial<E>,
+  R extends BaseRepository<E> = BaseRepository<E>,
 > {
-  constructor(protected readonly repository: IBaseRepository<E, TContext>) {}
+  constructor(public readonly repo: R) {}
 
-  async create(
-    user: IAuthUser,
-    dto: TCreate,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E> {
-    return this.repository.create(dto as Partial<E>, query);
+  getPage(
+    where?: FilterQuery<E>,
+    opts?: QueryOptions<E>,
+  ): Promise<PageResult<E>> {
+    return this.repo.getPage(where, opts);
   }
 
-  async insertMany(
-    user: IAuthUser,
-    dtos: TCreate[],
-    query?: FindQuery<E, TContext>,
-  ): Promise<{ n: number }> {
-    return this.repository.insertMany(dtos as Partial<E>[], query);
+  getMany(where?: FilterQuery<E>, opts?: QueryOptions<E>): Promise<E[]> {
+    return this.repo.getMany(where, opts);
   }
 
-  async getById(
-    user: IAuthUser,
-    id: string,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E | null> {
-    return this.repository.getById(id, query);
+  getOne(where: FilterQuery<E>, opts?: QueryOptions<E>): Promise<E> {
+    return this.repo.getOne(where, opts);
   }
 
-  async getOne(
-    user: IAuthUser,
-    condition: TCondition,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E | null> {
-    return this.repository.getOne(condition as QueryCondition<E>, query);
+  getById(id: string, opts?: QueryOptions<E>): Promise<E> {
+    return this.repo.getById(id, opts);
   }
 
-  async getMany(
-    user: IAuthUser,
-    condition?: TCondition,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E[]> {
-    return this.repository.getMany(condition as QueryCondition<E>, query);
+  findOne(where: FilterQuery<E>, opts?: QueryOptions<E>): Promise<E | null> {
+    return this.repo.findOne(where, opts);
   }
 
-  async getPage(
-    user: IAuthUser,
-    condition?: TCondition,
-    query?: FindQuery<E, TContext>,
-  ): Promise<PaginationResult<E>> {
-    return this.repository.getPage(condition as QueryCondition<E>, query);
+  findById(id: string, opts?: QueryOptions<E>): Promise<E | null> {
+    return this.repo.findById(id, opts);
   }
 
-  async updateById(
-    user: IAuthUser,
-    id: string,
-    update: TUpdate,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E | null> {
-    return this.repository.updateById(id, update as UpdateData<E>, query);
+  create(dto: C, opts?: ActionContext): Promise<E> {
+    return this.repo.create(dto, opts);
   }
 
-  async updateOne(
-    user: IAuthUser,
-    condition: TCondition,
-    update: TUpdate,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E | null> {
-    return this.repository.updateOne(
-      condition as QueryCondition<E>,
-      update as UpdateData<E>,
-      query,
-    );
+  updateById(id: string, dto: U, opts?: ActionContext): Promise<E> {
+    return this.repo.updateById(id, dto, opts);
   }
 
-  async updateMany(
-    user: IAuthUser,
-    condition: TCondition,
-    update: TUpdate,
-    query?: FindQuery<E, TContext>,
-  ): Promise<{ affected: number }> {
-    return this.repository.updateMany(
-      condition as QueryCondition<E>,
-      update as UpdateData<E>,
-      query,
-    );
+  updateOne(where: FilterQuery<E>, dto: U, opts?: ActionContext): Promise<E> {
+    return this.repo.updateOne(where, dto, opts);
   }
 
-  async updateManyByIds(
-    user: IAuthUser,
-    ids: string[],
-    update: TUpdate,
-    query?: FindQuery<E, TContext>,
-  ): Promise<{ affected: number }> {
-    return this.updateMany(
-      user,
-      { id: { $in: ids } } as unknown as TCondition,
-      update,
-      query,
-    );
+  updateMany(
+    where: FilterQuery<E>,
+    dto: U,
+    opts?: ActionContext,
+  ): Promise<BulkResult> {
+    return this.repo.updateMany(where, dto, opts);
   }
 
-  async deleteById(
-    user: IAuthUser,
-    id: string,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E | null> {
-    return this.repository.deleteById(id, query);
+  deleteById(id: string, opts?: ActionContext): Promise<void> {
+    return this.repo.deleteById(id, opts);
   }
 
-  async deleteOne(
-    user: IAuthUser,
-    condition: TCondition,
-    query?: FindQuery<E, TContext>,
-  ): Promise<E | null> {
-    return this.repository.deleteOne(condition as QueryCondition<E>, query);
+  deleteOne(where: FilterQuery<E>, opts?: ActionContext): Promise<void> {
+    return this.repo.deleteOne(where, opts);
   }
 
-  async deleteMany(
-    user: IAuthUser,
-    condition: TCondition,
-    query?: FindQuery<E, TContext>,
-  ): Promise<{ deleted: number }> {
-    return this.repository.deleteMany(condition as QueryCondition<E>, query);
+  deleteMany(where: FilterQuery<E>, opts?: ActionContext): Promise<BulkResult> {
+    return this.repo.deleteMany(where, opts);
   }
 
-  async deleteManyByIds(
-    user: IAuthUser,
-    ids: string[],
-    query?: FindQuery<E, TContext>,
-  ): Promise<{ deleted: number }> {
-    return this.deleteMany(
-      user,
-      { id: { $in: ids } } as unknown as TCondition,
-      query,
-    );
-  }
-
-  async count(
-    user: IAuthUser,
-    condition?: TCondition,
-    query?: QueryOptions<TContext>,
-  ): Promise<number> {
-    return this.repository.count(condition as QueryCondition<E>, query);
-  }
-
-  async exists(
-    user: IAuthUser,
-    condition: TCondition,
-    query?: QueryOptions<TContext>,
-  ): Promise<boolean> {
-    return this.repository.exists(condition as QueryCondition<E>, query);
+  restore(id: string, opts?: ActionContext): Promise<E> {
+    return this.repo.restore(id, opts);
   }
 }

@@ -1,91 +1,64 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { plainToClass } from 'class-transformer';
+import { Injectable, Logger, Optional, type Type } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { BaseService } from '@/infra/services/base.service';
-import { Setting } from '../entities/setting.entity';
-import { SettingRepository } from '../repositories/setting.repository';
-import type { FindQuery } from '@/common/interfaces/repository.interface';
-import type { User } from '@/modules/users/entities/user.entity';
+import { AppError } from '@/common/errors/app.error';
+import { RedisCacheService } from '@/infra/cache/redis-cache.service';
+import { InjectRepository } from '@/infra/repositories/common/repository';
 import {
-  MAP_SETTING_ENTITY,
-  SettingValue,
+  SETTING_SCHEMA,
+  type SettingKey,
+  type SettingValue,
 } from '../constants/setting-key.constant';
-import { SettingKey } from '../enums/setting-key.enum';
+import { Setting } from '../entities/setting.entity';
+import type { SettingRepository } from '../repositories/setting-repository.interface';
+
+const SETTING_CACHE_TTL_SEC = 600;
+const cacheKeyOf = (key: string): string => `setting:${key}`;
 
 @Injectable()
-export class SettingService extends BaseService<Setting> {
-  constructor(private readonly settingRepository: SettingRepository) {
-    super(settingRepository);
+export class SettingService {
+  private readonly logger = new Logger(SettingService.name);
+
+  constructor(
+    @InjectRepository(Setting) private readonly repo: SettingRepository,
+    @Optional() private readonly cache?: RedisCacheService,
+  ) {}
+
+  async get<K extends SettingKey>(
+    key: K,
+  ): Promise<{ key: K; value: SettingValue<K> }> {
+    const load = async () => {
+      const row = await this.repo.getOne({ key });
+      return { key, value: row.value as SettingValue<K> };
+    };
+    return this.cache
+      ? this.cache.remember(cacheKeyOf(key), load, SETTING_CACHE_TTL_SEC)
+      : load();
   }
 
-  async getValue<T extends SettingKey>(
-    key: T,
-  ): Promise<SettingValue<T> | null> {
-    const setting = await this.settingRepository.getOne({ key });
-    if (!setting) {
-      return null;
-    }
-    return setting.value as SettingValue<T>;
-  }
-
-  async setValue<T extends SettingKey>(
-    user: User,
-    key: T,
-    value: SettingValue<T>,
-    query?: FindQuery<Setting>,
-  ): Promise<Setting> {
-    const ValueClass = MAP_SETTING_ENTITY[key];
-
-    if (ValueClass) {
-      const valueFromClass = plainToClass(ValueClass, value);
-      const validateResult = await validate(valueFromClass as any, {
-        whitelist: true,
-        stopAtFirstError: true,
-      });
-
-      if (validateResult.length > 0) {
-        console.error('Setting validation failed:', validateResult);
-        throw new BadRequestException('error-setting-invalid');
-      }
+  async set<K extends SettingKey>(key: K, value: unknown): Promise<Setting> {
+    if (
+      !(key in SETTING_SCHEMA) ||
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value)
+    ) {
+      throw AppError.badRequest('error-setting-invalid');
     }
 
-    const existing = await this.settingRepository.getOne({ key }, query);
-
-    if (existing) {
-      const updated = await super.updateById(
-        user,
-        existing.id,
-        { value: value as any },
-        query,
-      );
-      return updated!;
-    }
-
-    return super.create(
-      user,
-      {
-        key,
-        value: value as any,
-      },
-      query,
-    );
-  }
-
-  async getValues(keys: SettingKey[]): Promise<Record<string, any>> {
-    if (!keys.length) return {};
-
-    const settings = await this.settingRepository.getMany({
-      key: { $in: keys },
+    const ValueClass: Type<object> = SETTING_SCHEMA[key];
+    const instance = plainToInstance(ValueClass, value);
+    const errors = await validate(instance, {
+      whitelist: true,
+      stopAtFirstError: true,
     });
+    if (errors.length > 0) {
+      this.logger.warn(`Setting "${key}" validation failed`);
+      throw AppError.badRequest('error-setting-invalid');
+    }
 
-    const settingMap = new Map(settings.map((s) => [s.key, s.value]));
-
-    return keys.reduce(
-      (acc, key) => {
-        acc[key] = settingMap.get(key) ?? null;
-        return acc;
-      },
-      {} as Record<string, any>,
-    );
+    const saved = await this.repo.upsertByKey(key, { ...instance });
+    await this.cache?.del(cacheKeyOf(key));
+    return saved;
   }
 }

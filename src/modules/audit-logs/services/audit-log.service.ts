@@ -1,76 +1,69 @@
-import { Injectable } from '@nestjs/common';
-import { AuditLogRepository } from '../repositories/audit-log.repository';
-import { AuditLog } from '../entities/audit-log.entity';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { AppError } from '@/common/errors/app.error';
+import { RedisCacheService } from '@/infra/cache/redis-cache.service';
+import { InjectRepository } from '@/infra/repositories/common/repository';
+import type { BulkResult } from '@/infra/repositories/common/repository.types';
+import { BaseService } from '@/infra/services/base.service';
 import type { LogActionData } from '../constants/audit-log.constant';
+import { AuditLog } from '../entities/audit-log.entity';
+import type { AuditLogRepository } from '../repositories/audit-log-repository.interface';
+
+const DEFAULT_RETENTION_DAYS = 90;
 
 @Injectable()
-export class AuditLogService {
-  constructor(private readonly repository: AuditLogRepository) {}
+export class AuditLogService extends BaseService<
+  AuditLog,
+  Partial<AuditLog>,
+  Partial<AuditLog>,
+  AuditLogRepository
+> {
+  private readonly logger = new Logger(AuditLogService.name);
 
-  async log(data: LogActionData): Promise<AuditLog> {
-    return this.repository.create({
-      action: data.action,
-      entityType: data.entityType,
-      entityId: data.entityId,
-      userId: data.userId,
-      userEmail: data.userEmail,
-      ipAddress: data.ipAddress,
-      userAgent: data.userAgent,
-      endpoint: data.endpoint,
-      method: data.method,
-      description: data.description,
-    });
+  constructor(
+    @InjectRepository(AuditLog) repo: AuditLogRepository,
+    @Optional() private readonly cache?: RedisCacheService,
+  ) {
+    super(repo);
   }
 
-  async logMany(dataArray: LogActionData[]): Promise<{ n: number }> {
-    return this.repository.insertMany(
-      dataArray.map((data) => ({
-        action: data.action,
-        entityType: data.entityType,
-        entityId: data.entityId,
-        userId: data.userId,
-        userEmail: data.userEmail,
-        ipAddress: data.ipAddress,
-        userAgent: data.userAgent,
-        endpoint: data.endpoint,
-        method: data.method,
-        description: data.description,
-      })),
-    );
+  log(data: LogActionData): Promise<AuditLog> {
+    return this.repo.createDetached(data);
   }
 
-  async getUserActions(userId: string, limit = 100): Promise<AuditLog[]> {
-    const result = await this.repository.getPage(
-      { userId },
-      { limit, page: 1, sort: { createdAt: -1 } },
-    );
-    return result.data;
-  }
-
-  async getEntityHistory(
-    entityType: string,
-    entityId: string,
-  ): Promise<AuditLog[]> {
-    return this.repository.getMany(
-      { entityType, entityId },
-      { sort: { createdAt: 1 } },
-    );
-  }
-
-  async getRecentActions(limit = 50): Promise<AuditLog[]> {
-    const result = await this.repository.getPage(
-      {},
-      { limit, page: 1, sort: { createdAt: -1 } },
-    );
-    return result.data;
+  logMany(rows: LogActionData[]): Promise<BulkResult> {
+    return this.repo.insertDetached(rows);
   }
 
   async cleanup(days: number): Promise<number> {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - days);
-    const result = await this.repository.deleteMany({
-      createdAt: { $lt: cutoffDate },
-    });
-    return result.deleted;
+    if (!Number.isInteger(days) || days < 1) {
+      throw AppError.badRequest('VALIDATION_ERROR', [
+        { field: 'days', code: 'INVALID_RANGE', message: 'days >= 1' },
+      ]);
+    }
+
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - days);
+    const count = await this.repo.purgeBefore(cutoff);
+    this.logger.log(
+      `Audit log cleanup (${days}d retention) removed ${count} records`,
+    );
+    return count;
+  }
+
+  @Cron(CronExpression.EVERY_DAY_AT_2AM)
+  async dailyCleanup(): Promise<void> {
+    try {
+      const locked = this.cache
+        ? await this.cache.tryLock('cron:audit-log-cleanup', 300)
+        : true;
+      if (!locked) return;
+      await this.cleanup(DEFAULT_RETENTION_DAYS);
+    } catch (err) {
+      this.logger.error(
+        'Scheduled audit log cleanup failed',
+        err instanceof Error ? err.stack : String(err),
+      );
+    }
   }
 }

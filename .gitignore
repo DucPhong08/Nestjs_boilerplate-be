@@ -5,6 +5,8 @@
 
 # Logs
 logs
+!mikro/migrations/logs/
+!mikro/migrations/logs/**
 *.log
 npm-debug.log*
 pnpm-debug.log*
@@ -34,6 +36,7 @@ lerna-debug.log*
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
+!.vscode/*.code-snippets
 
 # dotenv environment variable files
 .env

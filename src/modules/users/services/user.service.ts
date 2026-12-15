@@ -1,106 +1,126 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { FilterQuery } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
-import { BaseService } from '@/infra/services/base.service';
-import { User } from '../entities/user.entity';
-import { UserRepository } from '../repositories/user.repository';
-import type { FindQuery } from '@/common/interfaces/repository.interface';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
+import { Role } from '@/common/constants/role.constant';
+import { num } from '@/config/env';
 import type { AuthConfig } from '@/config/configuration';
-import type { UpdateProfileDto } from '../dto/update-user.dto';
+import { InjectRepository } from '@/infra/repositories/common/repository';
+import type {
+  ActionContext,
+  BulkResult,
+} from '@/infra/repositories/common/repository.types';
+import { BaseService } from '@/infra/services/base.service';
+import type { OAuthProfile } from '@/modules/auth/auth.types';
+import type { CreateUserDto } from '../dto/create-user.dto';
+import type { ImportUserDto } from '../dto/import-user.dto';
+import type { UpdateProfileDto, UpdateUserDto } from '../dto/update-user.dto';
+import { User } from '../entities/user.entity';
+import type { UserRepository } from '../repositories/user-repository.interface';
 
 @Injectable()
-export class UserService extends BaseService<User> {
+export class UserService extends BaseService<
+  User,
+  CreateUserDto,
+  UpdateUserDto,
+  UserRepository
+> {
   constructor(
-    private readonly userRepository: UserRepository,
-    private readonly configService: ConfigService,
+    @InjectRepository(User) userRepo: UserRepository,
+    private readonly config: ConfigService,
   ) {
-    super(userRepository);
+    super(userRepo);
   }
 
-  private async hashPassword(password: string): Promise<string> {
-    const rounds =
-      this.configService.get<AuthConfig>('auth')?.bcryptRounds ?? 10;
-    return bcrypt.hash(password, rounds);
+  private hash(raw: string): Promise<string> {
+    const rounds = this.config.get<AuthConfig>('auth')?.bcryptRounds ?? 10;
+    return bcrypt.hash(raw, rounds);
   }
 
-  private formatEmail(email: string): string {
-    return email.toLowerCase().trim();
-  }
-
-  private async checkUniqueEmail(
-    email: string,
-    query?: FindQuery<User>,
-    currentEmail?: string,
-  ): Promise<void> {
-    if (currentEmail && email === currentEmail) {
-      return;
-    }
-
-    const emailExists = await this.userRepository.exists({ email }, query);
-
-    if (emailExists) {
-      throw new BadRequestException('error-user-exist');
-    }
-  }
-
-  async create(
-    user: IAuthUser,
-    data: Partial<User>,
-    query?: FindQuery<User>,
+  override async create(
+    dto: CreateUserDto,
+    ctx?: ActionContext,
   ): Promise<User> {
-    const payload = { ...data };
-
-    if (payload.email) {
-      payload.email = this.formatEmail(payload.email);
-      await this.checkUniqueEmail(payload.email, query);
-    }
-
-    if (payload.password) {
-      payload.password = await this.hashPassword(payload.password);
-    }
-
-    return super.create(user, payload, query);
+    const password = await this.hash(dto.password);
+    return super.create({ ...dto, password }, ctx);
   }
 
-  async updateById(
-    user: IAuthUser,
+  private async prepareUpdate(dto: UpdateUserDto): Promise<UpdateUserDto> {
+    const next: UpdateUserDto = { ...dto };
+    if (next.email) next.email = next.email.trim().toLowerCase();
+    if (next.password) next.password = await this.hash(next.password);
+    return next;
+  }
+
+  override async updateById(
     id: string,
-    data: Partial<User>,
-    query?: FindQuery<User>,
-  ): Promise<User | null> {
-    const existingUser = await this.getById(user, id, query);
-    if (!existingUser) {
-      return null;
-    }
-
-    const payload = { ...data };
-
-    if (payload.email) {
-      payload.email = this.formatEmail(payload.email);
-      await this.checkUniqueEmail(payload.email, query, existingUser.email);
-    }
-
-    if (payload.password) {
-      payload.password = await this.hashPassword(payload.password);
-    }
-
-    return super.updateById(user, id, payload, query);
+    dto: UpdateUserDto,
+    ctx?: ActionContext,
+  ): Promise<User> {
+    return super.updateById(id, await this.prepareUpdate(dto), ctx);
   }
 
-  async updateProfile(
-    user: IAuthUser,
-    dto: UpdateProfileDto,
-  ): Promise<User | null> {
-    if (!user.id) {
-      throw new BadRequestException('error-invalid-user-id');
+  override async updateOne(
+    where: FilterQuery<User>,
+    dto: UpdateUserDto,
+    ctx?: ActionContext,
+  ): Promise<User> {
+    return super.updateOne(where, await this.prepareUpdate(dto), ctx);
+  }
+
+  override async updateMany(
+    where: FilterQuery<User>,
+    dto: UpdateUserDto,
+    ctx?: ActionContext,
+  ): Promise<BulkResult> {
+    return super.updateMany(where, await this.prepareUpdate(dto), ctx);
+  }
+
+  updateProfile(userId: string, dto: UpdateProfileDto): Promise<User> {
+    return this.updateById(userId, dto);
+  }
+
+  recordFailedLogin(
+    userId: string,
+    maxAttempts: number,
+    lockUntil: Date,
+  ): Promise<void> {
+    return this.repo.recordFailedLogin(userId, maxAttempts, lockUntil);
+  }
+
+  resetLoginAttempts(userId: string): Promise<User> {
+    return this.repo.resetLoginAttempts(userId);
+  }
+
+  createOAuthUser(email: string, profile: OAuthProfile): Promise<User> {
+    return this.repo.create({
+      email,
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      provider: profile.provider,
+      avatar: profile.avatar,
+      isActive: true,
+      role: Role.USER,
+    });
+  }
+
+  syncOAuthAvatar(userId: string, avatar?: string): Promise<User> {
+    return this.repo.updateById(userId, { avatar });
+  }
+
+  static async hashImportRows(rows: ImportUserDto[]): Promise<Partial<User>[]> {
+    const rounds = num('BCRYPT_ROUNDS') ?? 10;
+    const out: Partial<User>[] = [];
+    const batchSize = 32;
+    for (let i = 0; i < rows.length; i += batchSize) {
+      const hashed = await Promise.all(
+        rows.slice(i, i + batchSize).map(async (row) => ({
+          ...row,
+          password: await bcrypt.hash(row.password, rounds),
+        })),
+      );
+      out.push(...hashed);
     }
-
-    const payload: Partial<User> = {};
-    if (dto.firstName !== undefined) payload.firstName = dto.firstName;
-    if (dto.lastName !== undefined) payload.lastName = dto.lastName;
-    if (dto.avatar !== undefined) payload.avatar = dto.avatar;
-
-    return super.updateById(user, user.id, payload);
+    return out;
   }
 }

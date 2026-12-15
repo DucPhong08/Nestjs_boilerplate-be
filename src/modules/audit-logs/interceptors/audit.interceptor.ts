@@ -1,186 +1,160 @@
 import {
+  type CallHandler,
+  type ExecutionContext,
   Injectable,
-  NestInterceptor,
-  ExecutionContext,
-  CallHandler,
+  type NestInterceptor,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
-import { Observable, throwError } from 'rxjs';
-import { tap, catchError } from 'rxjs/operators';
-import { AuditLogQueueService } from '../services/audit-log-queue.service';
+import type { Observable } from 'rxjs';
+import { catchError, map } from 'rxjs/operators';
+import { getRequestId } from '@/common/context/request-trace';
+import { redactSensitive } from '@/common/utils/redact';
 import {
-  AUDITABLE_KEY,
-  AuditableOptions,
-} from '@/common/decorators/auditable.decorator';
+  AUDIT_LOG_KEY,
+  AUDIT_LOG_METADATA,
+  type AuditLogProps,
+  type LogActionData,
+} from '../constants/audit-log.constant';
+import { AuditLogQueueService } from '../services/audit-log-queue.service';
+
+type AuditedRequest = Request & {
+  [AUDIT_LOG_METADATA]?: Partial<LogActionData>;
+};
+
+function buildInitialAuditLog(
+  context: ExecutionContext,
+  kind: 'http' | 'rpc',
+  props: AuditLogProps,
+): LogActionData {
+  const requestId = getRequestId();
+  const base: Partial<LogActionData> = {
+    sourceId: props.sourceId,
+    uCode: props.uCode,
+    uName: props.uName,
+    uEmail: props.uEmail,
+    description: props.description,
+    metadata: {
+      ...(requestId && { requestId }),
+      ...props.metadata,
+    },
+  };
+
+  if (kind === 'rpc') {
+    const rpc = context.switchToRpc();
+    return {
+      ...base,
+      action: props.action || 'RPC_ACTION',
+      uId: props.uId || 'unknown',
+      requestType: 'rpc',
+      data: {
+        context: redactSensitive(rpc.getContext<unknown>()),
+        data: redactSensitive(rpc.getData<unknown>()),
+      },
+    };
+  }
+
+  const req = context.switchToHttp().getRequest<AuditedRequest>();
+  const body = req.body as Record<string, unknown> | undefined;
+  const paramId =
+    typeof req.params?.id === 'string' ? req.params.id : undefined;
+  const bodyId = typeof body?.id === 'string' ? body.id : undefined;
+  const forwarded = req.headers['x-forwarded-for']
+    ?.toString()
+    .split(',')[0]
+    ?.trim();
+
+  return {
+    ...base,
+    action:
+      props.action ||
+      `${req.method} ${req.baseUrl || ''}${req.path || req.url || ''}`.toLowerCase(),
+    entityType: context
+      .getClass()
+      .name.replace(/Controller$/, '')
+      .toLowerCase(),
+    entityId: paramId || bodyId || props.sourceId || 'unknown',
+    uId: props.uId || req.user?.id || 'unknown',
+    uEmail: props.uEmail || req.user?.email,
+    requestType: 'http',
+    ipAddress: forwarded || req.socket?.remoteAddress || req.ip || 'unknown',
+    userAgent: req.headers['user-agent'] || '',
+    endpoint: req.originalUrl || req.url,
+    method: req.method,
+    data: redactSensitive(req.body),
+    query: redactSensitive(req.query),
+    param: req.params,
+  };
+}
 
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
   constructor(
     private readonly reflector: Reflector,
-    private readonly auditLogQueueService: AuditLogQueueService,
+    private readonly auditQueue: AuditLogQueueService,
   ) {}
 
-  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
-    const auditOptions = this.reflector.get<AuditableOptions>(
-      AUDITABLE_KEY,
-      context.getHandler(),
+  intercept(
+    context: ExecutionContext,
+    next: CallHandler<unknown>,
+  ): Observable<unknown> {
+    const props = this.reflector.getAllAndOverride<AuditLogProps>(
+      AUDIT_LOG_KEY,
+      [context.getHandler(), context.getClass()],
     );
+    if (!props) return next.handle();
 
-    if (!auditOptions) {
+    const kind = context.getType<'http' | 'rpc'>();
+    if (kind !== 'http' && kind !== 'rpc') return next.handle();
+
+    const log = buildInitialAuditLog(context, kind, props);
+    if (props.logResponse === false) {
+      this.auditQueue.dispatch(log);
       return next.handle();
     }
-
-    const request = context
-      .switchToHttp()
-      .getRequest<Request & { user?: any }>();
-    const user = request.user;
-
-    if (!user) {
-      return next.handle();
-    }
-
-    const ipAddress = this.getClientIp(request);
-    const userAgent = (request.headers['user-agent'] as string) || '';
-    const endpoint = request.url;
-    const method = request.method;
 
     return next.handle().pipe(
-      tap((result) => {
-        this.logSuccess(
-          auditOptions,
-          context,
-          user,
-          ipAddress,
-          userAgent,
-          endpoint,
-          method,
-          result,
-        );
+      map((data: unknown) => {
+        const inlineMeta =
+          data && typeof data === 'object' && AUDIT_LOG_METADATA in data
+            ? (data as Record<string, Partial<LogActionData>>)[
+                AUDIT_LOG_METADATA
+              ]
+            : kind === 'http'
+              ? context.switchToHttp().getRequest<AuditedRequest>()?.[
+                  AUDIT_LOG_METADATA
+                ]
+              : undefined;
+
+        if (inlineMeta) {
+          Object.assign(log, inlineMeta, {
+            metadata: { ...log.metadata, ...inlineMeta.metadata },
+          });
+        }
+        if (props.logResponse) log.response = data;
+        this.auditQueue.dispatch(log);
+
+        if (
+          !data ||
+          typeof data !== 'object' ||
+          !(AUDIT_LOG_METADATA in data)
+        ) {
+          return data;
+        }
+        const { [AUDIT_LOG_METADATA]: _ignored, ...clean } = data as Record<
+          string,
+          unknown
+        >;
+        void _ignored;
+        return clean;
       }),
-      catchError((error) => {
-        this.logFailure(
-          auditOptions,
-          context,
-          user,
-          ipAddress,
-          userAgent,
-          endpoint,
-          method,
-        );
-        return throwError(() => error);
+      catchError((err: unknown) => {
+        if (props.logError) {
+          log.error = err;
+          this.auditQueue.dispatch(log);
+        }
+        throw err;
       }),
-    );
-  }
-
-  private logSuccess(
-    auditOptions: AuditableOptions,
-    context: ExecutionContext,
-    user: any,
-    ipAddress: string,
-    userAgent: string,
-    endpoint: string,
-    method: string,
-    result?: any,
-  ): void {
-    try {
-      const entityId = this.extractEntityId(context, result);
-      const entityType = this.extractEntityType(context);
-
-      this.auditLogQueueService.push({
-        action: auditOptions.action,
-        entityType,
-        entityId,
-        userId: (user.id ?? user.sub) as string,
-        userEmail: user.email as string,
-        ipAddress,
-        userAgent,
-        endpoint,
-        method,
-        description: auditOptions.description,
-      });
-    } catch (error) {
-      console.error('Audit logging push failed:', error);
-    }
-  }
-
-  private logFailure(
-    options: AuditableOptions,
-    context: ExecutionContext,
-    user: any,
-    ipAddress: string,
-    userAgent: string,
-    endpoint: string,
-    method: string,
-  ): void {
-    try {
-      const entityId = this.extractEntityId(context);
-      const entityType = this.extractEntityType(context);
-
-      this.auditLogQueueService.push({
-        action: options.action,
-        entityType,
-        entityId,
-        userId: (user.id ?? user.sub) as string,
-        userEmail: user.email as string,
-        ipAddress,
-        userAgent,
-        endpoint,
-        method,
-        description: options.description,
-      });
-    } catch (error) {
-      console.error('Failed operation audit logging push failed:', error);
-    }
-  }
-
-  private extractEntityId(context: ExecutionContext, result?: any): string {
-    const request = context.switchToHttp().getRequest<any>();
-
-    // 1. Từ URL params (:id)
-    if (request.params?.id) {
-      return String(request.params.id);
-    }
-
-    // 2. Từ body.id
-    if (request.body?.id) {
-      return String(request.body.id);
-    }
-
-    // 3. Từ body.email
-    if (request.body?.email) {
-      return String(request.body.email);
-    }
-
-    // 4. Từ result (nếu create)
-    if (result?.id) {
-      return String(result.id);
-    }
-
-    if (result?.email) {
-      return String(result.email);
-    }
-
-    return 'unknown';
-  }
-
-  private extractEntityType(context: ExecutionContext): string {
-    const className = context.getClass().name;
-    return className
-      .replace(/Controller$/, '')
-      .replace(/([A-Z])/g, (match, p1, offset) =>
-        offset > 0 ? '-' + p1.toLowerCase() : p1.toLowerCase(),
-      );
-  }
-
-  private getClientIp(request: any): string {
-    return (
-      request.headers['x-forwarded-for']?.split(',')[0] ||
-      request.headers['x-client-ip'] ||
-      request.connection?.remoteAddress ||
-      request.socket?.remoteAddress ||
-      request.ip ||
-      'unknown'
     );
   }
 }

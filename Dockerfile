@@ -38,6 +38,7 @@ USER node
 COPY --chown=node:node --from=builder /app/package*.json ./
 COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/dist ./dist
+COPY --chown=node:node --from=builder /app/mikro ./mikro
 
 EXPOSE 3000
 

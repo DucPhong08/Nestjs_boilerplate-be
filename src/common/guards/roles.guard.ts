@@ -1,41 +1,29 @@
 import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { Request } from 'express';
+import type { Request } from 'express';
 import { ROLES_KEY } from '../decorators/authorize.decorator';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { Role } from '@/common/constants/role.constant';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
-
-interface RequestWithUser extends Omit<Request, 'user'> {
-  user?: IAuthUser;
-}
 
 @Injectable()
 export class RolesGuard implements CanActivate {
-  constructor(private reflector: Reflector) {}
+  constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const requiredRoles = this.reflector.getAllAndOverride<string[]>(
+    const targets = [context.getHandler(), context.getClass()];
+    if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, targets)) {
+      return true;
+    }
+
+    const required = this.reflector.getAllAndOverride<Role[]>(
       ROLES_KEY,
-      [context.getHandler(), context.getClass()],
+      targets,
     );
+    if (!required?.length) return false;
 
-    if (!requiredRoles || requiredRoles.length === 0) {
-      return true;
-    }
+    const { user } = context.switchToHttp().getRequest<Request>();
+    if (!user) return false;
 
-    const request = context.switchToHttp().getRequest<RequestWithUser>();
-    const user = request.user;
-    if (!user) {
-      return false;
-    }
-
-    const userRoles = user.roles ?? [];
-
-    // Superuser ADMIN bypasses all checks
-    if (userRoles.includes(Role.ADMIN)) {
-      return true;
-    }
-
-    return requiredRoles.some((role) => userRoles.includes(role));
+    return user.role === Role.ADMIN || required.includes(user.role);
   }
 }
