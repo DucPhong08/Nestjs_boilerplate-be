@@ -1,7 +1,7 @@
 {
   "name": "hoc-tap",
   "version": "0.0.1",
-  "description": "",
+  "description": "Reusable NestJS 11 backend boilerplate: generic CRUD, raw PostgreSQL or MikroORM repositories, JWT auth, Excel import/export and audit logging",
   "author": "",
   "private": true,
   "license": "MIT",
