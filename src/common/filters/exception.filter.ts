@@ -53,7 +53,13 @@ const VALIDATION_FALLBACK_CODES = new Set<string>([
   'minLength',
   'maxLength',
   'arrayMinSize',
+  'arrayMaxSize',
   'isUuid',
+  'isEnum',
+  'matches',
+  'isPositive',
+  'whitelistValidation',
+  'MISSING_HEADER',
 ]);
 
 type TranslateFn = (key: string, args?: Record<string, unknown>) => string;
@@ -280,12 +286,13 @@ function toError(err: unknown, t: TranslateFn): ResolvedError {
       code: err.code,
       message: t(err.code, err.args),
       details: err.details?.map((d) => {
-        const translated = t(d.message, d.args);
+        const { args, ...detail } = d;
+        const translated = t(d.message, args);
         const message =
           translated === d.message && VALIDATION_FALLBACK_CODES.has(d.code)
-            ? t(d.code, d.args)
+            ? t(d.code, args)
             : translated;
-        return { ...d, message };
+        return { ...detail, message };
       }),
     };
   }

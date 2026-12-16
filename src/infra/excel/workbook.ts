@@ -266,6 +266,7 @@ export async function parseExcelBuffer(
         field: c.field,
         code: 'MISSING_HEADER',
         message: `Thiếu cột bắt buộc "${c.label}"`,
+        args: { label: c.label },
       })),
     );
   }
