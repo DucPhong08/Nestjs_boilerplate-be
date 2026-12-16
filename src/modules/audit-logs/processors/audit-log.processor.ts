@@ -8,12 +8,9 @@ import {
 } from '@nestjs/bull';
 import { Logger } from '@nestjs/common';
 import type { Job } from 'bull';
-import { CreateRequestContext, MikroORM } from '@mikro-orm/core';
-import { InjectMikroORM } from '@mikro-orm/nestjs';
-import { QueueName, AuditLogJob } from '@/common/constants/queue.constant';
-import { DB_CONTEXTS } from '@/database/database.constants';
+import { AuditLogJob, QueueName } from '@/common/constants';
 import { AuditLogService } from '../services/audit-log.service';
-import type { LogActionData } from '../constants/audit-log.constant';
+import type { LogActionData } from '../dto/audit-log.dto';
 
 export type AuditLogJobPayload = {
   log: LogActionData;
@@ -23,10 +20,7 @@ export type AuditLogJobPayload = {
 export class AuditLogProcessor {
   private readonly logger = new Logger(AuditLogProcessor.name);
 
-  constructor(
-    private readonly auditLogService: AuditLogService,
-    @InjectMikroORM(DB_CONTEXTS.LOGS) private readonly logsOrm: MikroORM,
-  ) {}
+  constructor(private readonly auditLogService: AuditLogService) {}
 
   @OnQueueActive()
   onActive(job: Job): void {
@@ -54,8 +48,7 @@ export class AuditLogProcessor {
   }
 
   @Process(AuditLogJob.PROCESS_BATCH)
-  @CreateRequestContext((processor: AuditLogProcessor) => processor.logsOrm)
-  async processLog(job: Job<AuditLogJobPayload>): Promise<void> {
+  async writeLog(job: Job<AuditLogJobPayload>): Promise<void> {
     const { log } = job.data;
     if (!log) return;
     await this.auditLogService.log(log);

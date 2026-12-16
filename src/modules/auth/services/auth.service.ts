@@ -1,19 +1,19 @@
 import { Injectable } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { AppError } from '@/common/errors/app.error';
+import { cleanEmail } from '@/common/utils';
 import { AuditLogQueueService } from '@/modules/audit-logs/services/audit-log-queue.service';
 import type { User } from '@/modules/users/entities/user.entity';
 import { UserService } from '@/modules/users/services/user.service';
 import {
   AuthProvider,
   type AuthResult,
-  type AuthUserProfile,
   type OAuthProfile,
   type RequestMeta,
   type TokenPair,
+  type UserProfile,
 } from '../auth.types';
-import type { LoginDto } from '../dto/login.dto';
-import type { RegisterDto } from '../dto/register.dto';
+import type { LoginDto, RegisterDto } from '../dto/auth.dto';
 import { SessionService } from './session.service';
 
 const MAX_LOGIN_ATTEMPTS = 5;
@@ -27,9 +27,9 @@ function assertNotLocked(user: User): void {
       1,
       Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000),
     );
-    throw AppError.unauthorized(
-      `error-account-locked-try-again-in-${mins}-minutes`,
-    );
+    throw AppError.unauthorized('error-account-locked-minutes', {
+      minutes: mins,
+    });
   }
 }
 
@@ -57,8 +57,8 @@ export class AuthService {
   }
 
   async login(dto: LoginDto, meta?: RequestMeta): Promise<AuthResult> {
-    const email = dto.email.trim().toLowerCase();
-    const user = await this.userService.findOne({ email });
+    const email = cleanEmail(dto.email);
+    const user = await this.userService.getOne({ email }, { nullable: true });
 
     if (!user?.password || user.provider !== AuthProvider.LOCAL) {
       await bcrypt.compare(dto.password, DUMMY_BCRYPT_HASH).catch(() => false);
@@ -82,11 +82,7 @@ export class AuthService {
 
     if (!matched) {
       const lockAt = new Date(Date.now() + LOCK_DURATION_MS);
-      await this.userService.recordFailedLogin(
-        user.id,
-        MAX_LOGIN_ATTEMPTS,
-        lockAt,
-      );
+      await this.userService.failLogin(user.id, MAX_LOGIN_ATTEMPTS, lockAt);
       this.auditQueue.dispatch({
         action: 'LOGIN_FAILED',
         entityType: 'User',
@@ -104,7 +100,7 @@ export class AuthService {
     }
 
     if (user.failedLoginAttempts > 0 || user.lockedUntil) {
-      await this.userService.resetLoginAttempts(user.id);
+      await this.userService.resetLogin(user.id);
     }
 
     return this.openSession(
@@ -156,9 +152,10 @@ export class AuthService {
     return { success: true, revokedCount };
   }
 
-  async me(userId: string): Promise<AuthUserProfile> {
-    const user = await this.userService.findById(userId);
+  async me(userId: string): Promise<UserProfile> {
+    const user = await this.userService.getById(userId, { nullable: true });
     if (!user) throw AppError.unauthorized('error-user-not-found');
+    if (!user.isActive) throw AppError.unauthorized('error-user-disabled');
     return this.toProfile(user);
   }
 
@@ -166,18 +163,25 @@ export class AuthService {
     profile: OAuthProfile,
     meta?: RequestMeta,
   ): Promise<AuthResult> {
-    const email = profile.email?.trim().toLowerCase();
-    if (!email) throw AppError.unauthorized('error-invalid-credentials');
+    if (!profile.email) {
+      throw AppError.unauthorized('error-invalid-credentials');
+    }
+    const email = cleanEmail(profile.email);
 
-    let user = await this.userService.findOne({ email }, { withDeleted: true });
+    let user = await this.userService.getOne(
+      { email },
+      { withDeleted: true, nullable: true },
+    );
     if (user) {
       if (user.deletedAt || !user.isActive) {
         throw AppError.unauthorized('error-user-disabled');
       }
       assertNotLocked(user);
-      user = await this.userService.syncOAuthAvatar(user.id, profile.avatar);
+      if (profile.avatar !== undefined && profile.avatar !== user.avatar) {
+        user = await this.userService.syncAvatar(user.id, profile.avatar);
+      }
     } else {
-      user = await this.userService.createOAuthUser(email, profile);
+      user = await this.userService.createOAuth(email, profile);
     }
 
     return this.openSession(
@@ -207,7 +211,7 @@ export class AuthService {
     return { ...tokens, user: this.toProfile(user) };
   }
 
-  private toProfile(user: User): AuthUserProfile {
+  private toProfile(user: User): UserProfile {
     return {
       id: user.id,
       email: user.email,

@@ -1,19 +1,77 @@
-import { Controller, Get, Inject, Optional } from '@nestjs/common';
+import { Controller, Get, Inject, Module, Optional } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import type { MikroORM } from '@mikro-orm/core';
-import { Role } from '@/common/constants/role.constant';
-import { Authorize } from '@/common/decorators/authorize.decorator';
-import { Public } from '@/common/decorators/public.decorator';
+import { Role } from '@/common/constants';
+import { Authorize, Public } from '@/common/decorators';
 import { AppError } from '@/common/errors/app.error';
-import { DB_ORMS } from '@/database/database.constants';
 import { RedisCacheService } from '@/infra/cache/redis-cache.service';
+import {
+  DB_ORMS,
+  ORM_CONTEXT_NAMES,
+} from '@/infra/repositories/common/repository';
+import {
+  PG_POOLS,
+  type PgPool,
+} from '@/infra/repositories/postgres/postgres.module';
+
+interface OrmConnHandle {
+  em: {
+    getPlatform?: () => {
+      usesDifferentSerializedPrimaryKey?: () => boolean;
+    };
+    getConnection(): {
+      isConnected?: () => Promise<boolean>;
+      execute?: (sql: string) => Promise<unknown>;
+      getDb?: () => unknown;
+    };
+  };
+}
+
+async function checkPgPool(pool: PgPool): Promise<'up' | 'down'> {
+  try {
+    await pool.query('SELECT 1');
+    return 'up';
+  } catch {
+    return 'down';
+  }
+}
+
+async function checkOrmHandle(orm: OrmConnHandle): Promise<'up' | 'down'> {
+  try {
+    const conn = orm.em.getConnection();
+    const isMongo = Boolean(
+      orm.em.getPlatform?.()?.usesDifferentSerializedPrimaryKey?.() ||
+      typeof conn.getDb === 'function',
+    );
+    if (isMongo) {
+      if (typeof conn.isConnected === 'function') {
+        return (await conn.isConnected()) ? 'up' : 'down';
+      }
+      return 'up';
+    }
+    if (typeof conn.execute === 'function') {
+      await conn.execute('SELECT 1');
+      return 'up';
+    }
+    if (typeof conn.isConnected === 'function') {
+      return (await conn.isConnected()) ? 'up' : 'down';
+    }
+    return 'up';
+  } catch {
+    return 'down';
+  }
+}
 
 @ApiTags('monitoring')
 @Controller('monitoring')
 export class MonitoringController {
   constructor(
-    @Optional() @Inject(DB_ORMS) private readonly orms?: MikroORM[],
+    @Optional()
+    @Inject(PG_POOLS)
+    private readonly pools?: Record<string, PgPool | undefined>,
     @Optional() private readonly cache?: RedisCacheService,
+    @Optional()
+    @Inject(DB_ORMS)
+    private readonly orms?: readonly OrmConnHandle[],
   ) {}
 
   @Get('health')
@@ -34,31 +92,21 @@ export class MonitoringController {
     const dbChecks: Record<string, 'up' | 'down'> = {};
     let allDbUp = true;
 
-    for (const orm of this.orms ?? []) {
-      const name = orm.config.get('contextName') ?? 'default';
-      try {
-        const connected = await orm.isConnected();
-        if (!connected) {
-          dbChecks[name] = 'down';
-          allDbUp = false;
-          continue;
-        }
-        const conn = orm.em.getConnection() as unknown as {
-          execute?: (sql: string) => Promise<unknown>;
-          getDb?: () => { command: (cmd: object) => Promise<unknown> };
-        };
-        const isMongo = orm.config
-          .getDriver()
-          .constructor.name.includes('Mongo');
-        if (isMongo && typeof conn.getDb === 'function') {
-          await conn.getDb().command({ ping: 1 });
-        } else if (typeof conn.execute === 'function') {
-          await conn.execute('SELECT 1');
-        }
-        dbChecks[name] = 'up';
-      } catch {
-        dbChecks[name] = 'down';
-        allDbUp = false;
+    for (const [name, pool] of Object.entries(this.pools ?? {})) {
+      if (!pool) continue;
+      const state = await checkPgPool(pool);
+      dbChecks[name] = state;
+      if (state === 'down') allDbUp = false;
+    }
+
+    if (this.orms?.length) {
+      for (let idx = 0; idx < this.orms.length; idx++) {
+        const orm = this.orms[idx];
+        const name = ORM_CONTEXT_NAMES[idx] ?? `orm_${idx}`;
+        if (!orm || dbChecks[name]) continue;
+        const state = await checkOrmHandle(orm);
+        dbChecks[name] = state;
+        if (state === 'down') allDbUp = false;
       }
     }
 
@@ -108,3 +156,8 @@ export class MonitoringController {
     };
   }
 }
+
+@Module({
+  controllers: [MonitoringController],
+})
+export class MonitoringModule {}

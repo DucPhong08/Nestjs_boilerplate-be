@@ -1,33 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import {
-  Entity,
-  Filter,
-  Index,
-  type Opt,
-  PrimaryKey,
-  Property,
-} from '@mikro-orm/core';
+import { Field } from '@/infra/dto/field.decorator';
 
-export const SOFT_DELETE_FILTER = 'softDelete';
+export interface BaseRecord {
+  id: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+  deletedAt?: Date | null;
+}
 
-@Entity({ abstract: true })
-@Index({ properties: ['deletedAt', 'createdAt'] })
-@Filter({
-  name: SOFT_DELETE_FILTER,
-  cond: { deletedAt: null },
-  default: true,
-})
-export abstract class BaseEntity {
-  @PrimaryKey({ type: 'string' })
-  id: Opt<string> = randomUUID();
+export abstract class BaseEntity implements BaseRecord {
+  @Field({ primary: true, optional: true })
+  id: string = randomUUID();
 
-  @Index()
-  @Property({ type: 'timestamptz' })
-  createdAt: Opt<Date> = new Date();
+  @Field({ type: 'timestamptz', optional: true })
+  createdAt: Date = new Date();
 
-  @Property({ type: 'timestamptz', onUpdate: () => new Date() })
-  updatedAt: Opt<Date> = new Date();
+  @Field({ type: 'timestamptz', optional: true })
+  updatedAt: Date = new Date();
 
-  @Property({ type: 'timestamptz', nullable: true, default: null })
-  deletedAt: Opt<Date> | null = null;
+  @Field({ type: 'timestamptz', nullable: true })
+  deletedAt: Date | null = null;
 }

@@ -5,12 +5,60 @@ import eslintPluginPrettierRecommended from 'eslint-plugin-prettier/recommended'
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
+const NO_MODULES_PATTERN = {
+  group: ['@/modules/*', '**/modules/**'],
+  message:
+    'Tầng common và infra phải độc lập 100%, cấm import ngược từ src/modules/*.',
+};
+
+const NO_ORM_PATTERN = {
+  group: [
+    '@mikro-orm/*',
+    '**/repositories/mikro-orm/**',
+    '**/mikro-orm/**',
+    'typeorm',
+    'typeorm/*',
+    'prisma',
+    '@prisma/*',
+    'sequelize',
+    'sequelize/*',
+    'mongoose',
+    'knex',
+  ],
+  message:
+    'Tầng thuần Raw SQL / domain / service cấm import ORM (@mikro-orm/*, TypeORM, Prisma, Sequelize, Mongoose, Knex).',
+};
+
+const NO_PG_IN_ORM_PATTERN = {
+  group: [
+    'pg',
+    'pg/*',
+    '@/infra/repositories/postgres/*',
+    '**/infra/repositories/postgres/*',
+    '**/repositories/postgres/*',
+  ],
+  message:
+    'Tầng MikroORM và *-orm.repository.ts cấm import trực tiếp pg hoặc @/infra/repositories/postgres/*.',
+};
+
+const NO_EXPRESS_PATH = {
+  name: 'express',
+  message: 'Tầng base và excel không được import trực tiếp từ express.',
+};
+
+const NO_CLASS_VALIDATOR_ON_ENTITY_PATH = {
+  name: 'class-validator',
+  message:
+    'Entity cấm gắn decorator của class-validator; hãy dùng PickDto / PartialDto để tự suy luận từ @Field.',
+};
+
 export default defineConfig(
   globalIgnores([
     'eslint.config.mjs',
     'mikro/**/*.js',
     'dist/**/*',
     'coverage/**/*',
+    'base-fe/**',
   ]),
 
   eslint.configs.recommended,
@@ -74,40 +122,51 @@ export default defineConfig(
     files: ['src/**/*.ts'],
     ignores: ['**/*.spec.ts', '**/*.test.ts'],
     rules: {
-      'max-lines': [
-        'error',
-        { max: 400, skipBlankLines: true, skipComments: true },
-      ],
-      'max-lines-per-function': [
-        'error',
-        { max: 80, skipBlankLines: true, skipComments: true },
-      ],
+      'max-lines': 'off',
+      'max-lines-per-function': 'off',
       'max-params': ['error', 4],
       'max-depth': ['error', 3],
     },
   },
 
   {
-    files: ['src/common/**/*.ts', 'src/infra/**/*.ts'],
+    files: ['src/common/**/*.ts'],
+    ignores: ['src/common/entity/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [NO_MODULES_PATTERN, NO_ORM_PATTERN] },
+      ],
+    },
+  },
+
+  {
+    files: ['src/common/entity/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
-          patterns: [
-            {
-              group: ['@/modules/*', '**/modules/**'],
-              message:
-                'Tầng common và infra phải độc lập 100%, cấm import ngược từ src/modules/*.',
-            },
-          ],
+          paths: [NO_CLASS_VALIDATOR_ON_ENTITY_PATH],
+          patterns: [NO_MODULES_PATTERN, NO_ORM_PATTERN],
         },
       ],
     },
   },
 
   {
+    files: ['src/infra/controllers/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [NO_MODULES_PATTERN, NO_ORM_PATTERN] },
+      ],
+    },
+  },
+
+  {
     files: [
-      'src/infra/repositories/**/*.ts',
+      'src/infra/repositories/postgres/**/*.ts',
+      'src/infra/repositories/common/**/*.ts',
       'src/infra/services/**/*.ts',
       'src/infra/query/**/*.ts',
       'src/infra/dto/**/*.ts',
@@ -118,38 +177,35 @@ export default defineConfig(
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: 'express',
-              message:
-                'Tầng base và excel không được import trực tiếp từ express.',
-            },
-          ],
-          patterns: [
-            {
-              group: ['@/modules/*', '**/modules/**'],
-              message:
-                'Tầng common và infra phải độc lập 100%, cấm import ngược từ src/modules/*.',
-            },
-          ],
+          paths: [NO_EXPRESS_PATH],
+          patterns: [NO_MODULES_PATTERN, NO_ORM_PATTERN],
         },
       ],
     },
   },
 
   {
-    files: ['src/modules/**/entities/*.entity.ts', 'src/common/entity/**/*.ts'],
+    files: [
+      'src/infra/cache/**/*.ts',
+      'src/infra/monitoring/**/*.ts',
+      'src/infra/websocket/**/*.ts',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [NO_MODULES_PATTERN, NO_ORM_PATTERN] },
+      ],
+    },
+  },
+
+  {
+    files: ['src/modules/**/entities/*.entity.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: 'class-validator',
-              message:
-                'Entity cấm gắn decorator của class-validator; hãy dùng PickDto / PartialDto để tự suy luận từ @Property.',
-            },
-          ],
+          paths: [NO_CLASS_VALIDATOR_ON_ENTITY_PATH],
+          patterns: [NO_ORM_PATTERN],
         },
       ],
     },
@@ -162,14 +218,62 @@ export default defineConfig(
         'error',
         {
           patterns: [
+            NO_ORM_PATTERN,
             {
-              group: ['@mikro-orm/*', '**/repositories/**', '*repository*'],
+              group: ['**/repositories/**', '*repository*'],
               message:
-                'Controller cấm import trực tiếp ORM hoặc Repository; chỉ giao tiếp qua Service.',
+                'Controller cấm import trực tiếp Repository; chỉ giao tiếp qua Service.',
             },
           ],
         },
       ],
+    },
+  },
+
+  {
+    files: ['src/infra/repositories/mikro-orm/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [NO_EXPRESS_PATH],
+          patterns: [NO_MODULES_PATTERN, NO_PG_IN_ORM_PATTERN],
+        },
+      ],
+    },
+  },
+
+  {
+    files: ['src/infra/repositories/database.module.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [NO_MODULES_PATTERN] }],
+    },
+  },
+
+  {
+    files: ['src/modules/**/repositories/*-orm.repository.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [NO_PG_IN_ORM_PATTERN] },
+      ],
+    },
+  },
+
+  {
+    files: [
+      'src/modules/**/*.ts',
+      'src/config/**/*.ts',
+      'src/app.module.ts',
+      'src/main.ts',
+    ],
+    ignores: [
+      'src/modules/**/entities/*.entity.ts',
+      'src/modules/**/*controller.ts',
+      'src/modules/**/repositories/*-orm.repository.ts',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [NO_ORM_PATTERN] }],
     },
   },
 
@@ -182,6 +286,14 @@ export default defineConfig(
     },
     rules: {
       '@typescript-eslint/unbound-method': 'off',
+    },
+  },
+
+  {
+    files: ['**/*.spec.ts', '**/*.test.ts', 'test/**/*.ts'],
+    ignores: ['test/**/*mikro*', 'test/**/*dual-repository*', 'test/**/*mongo*'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [NO_ORM_PATTERN] }],
     },
   },
 

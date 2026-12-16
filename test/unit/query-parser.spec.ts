@@ -1,35 +1,33 @@
-import { Entity, Property } from '@mikro-orm/core';
-import { Role } from '@/common/constants/role.constant';
+import { Role } from '@/common/constants';
 import { BaseEntity } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
+import type { AuthUser } from '@/common/interfaces/auth-user';
 import { BaseController } from '@/infra/controllers/base.controller';
-import { parseQuery, type QueryParseConfig } from '@/infra/query/query-parser';
+import { Field } from '@/infra/dto/field.decorator';
+import { parseQuery, type QueryParseConfig } from '@/infra/query/query.pipe';
 
-@Entity()
 class PlainTag extends BaseEntity {
-  @Property()
+  @Field()
   name!: string;
 }
 
-@Entity()
 class SoftUser extends BaseEntity {
-  @Property()
+  @Field()
   email!: string;
 
-  @Property()
+  @Field()
   firstName!: string;
 
-  @Property()
+  @Field()
   role: Role = Role.USER;
 
-  @Property()
+  @Field({ type: 'boolean' })
   isActive = true;
 
-  @Property({ nullable: true })
+  @Field({ type: 'number', nullable: true })
   age?: number;
 
-  @Property({ hidden: true })
+  @Field({ hidden: true })
   password?: string;
 }
 
@@ -38,13 +36,13 @@ class CreateTagDto {
 }
 
 describe('BaseController Config & parseQuery (Pure Unit Specs)', () => {
-  const normalUser: IAuthUser = {
+  const normalUser: AuthUser = {
     id: 'u-1',
     email: 'user@example.com',
     role: Role.USER,
     sessionId: 's-1',
   };
-  const adminUser: IAuthUser = {
+  const adminUser: AuthUser = {
     id: 'a-1',
     email: 'admin@example.com',
     role: Role.ADMIN,

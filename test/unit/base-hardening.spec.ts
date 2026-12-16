@@ -1,53 +1,46 @@
-import { Entity, Enum, ManyToOne, Property, type Opt } from '@mikro-orm/core';
 import { ConfigService } from '@nestjs/config';
-import { Role } from '@/common/constants/role.constant';
+import { Role } from '@/common/constants';
 import { BaseEntity } from '@/common/entity/base.entity';
 import type { AppError } from '@/common/errors/app.error';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
-import { createValidationPipe } from '@/common/pipes/app-validation.pipe';
+import type { AuthUser } from '@/common/interfaces/auth-user';
+import { validationPipe } from '@/common/pipes/validation.pipe';
+import { Field } from '@/infra/dto/field.decorator';
 import {
-  getConditionQueryMeta,
+  conditionMeta,
   OmitConditionDto,
   PartialDto,
   PickDto,
-} from '@/infra/dto/dto-mapper';
-import { parseQuery, type QueryParseConfig } from '@/infra/query/query-parser';
+} from '@/infra/dto/mapper';
+import { parseQuery, type QueryParseConfig } from '@/infra/query/query.pipe';
 import { RedisCacheService } from '@/infra/cache/redis-cache.service';
-import { redactSensitive } from '@/common/utils/redact';
+import { redactSensitive } from '@/common/utils';
 
-@Entity()
-class SampleDepartment extends BaseEntity {
-  @Property({ length: 50 })
-  name!: string;
-}
-
-@Entity()
 class SampleCourse extends BaseEntity {
-  @Property({ length: 12 })
+  @Field({ length: 12 })
   code!: string;
 
-  @Property()
+  @Field({ type: 'number' })
   credits!: number;
 
-  @Property({ nullable: true, length: 100 })
+  @Field({ nullable: true, length: 100 })
   note?: string | null;
 
-  @Property({ default: true })
-  isActive: Opt<boolean> = true;
+  @Field({ type: 'boolean', default: true })
+  isActive = true;
 
-  @Enum({ items: () => Role, default: Role.USER })
-  accessRole: Opt<Role> = Role.USER;
+  @Field({ type: 'enum', items: () => Role, default: Role.USER })
+  accessRole: Role = Role.USER;
 
-  @Property({ type: 'array', nullable: true })
+  @Field({ type: 'array', nullable: true })
   tags?: string[];
 
-  @ManyToOne(() => SampleDepartment)
-  dept!: SampleDepartment;
+  @Field({ type: 'fk' })
+  dept!: string;
 
-  @Property()
+  @Field()
   ownerId!: string;
 
-  @Property()
+  @Field()
   internalSecret!: string;
 }
 
@@ -67,7 +60,7 @@ class CourseConditionDto extends OmitConditionDto(SampleCourse, [
 ] as const) {}
 
 describe('Base Hardening — PickDto/PartialDto, FK/Opt/Nullable, Audit Redaction & Cache', () => {
-  const pipe = createValidationPipe();
+  const pipe = validationPipe();
 
   it('PickDto validate chặt cả T | null, Opt<boolean>, Opt<Role>, @ManyToOne FK và chặn Mass Assignment', async () => {
     const valid: unknown = await pipe.transform(
@@ -145,7 +138,7 @@ describe('Base Hardening — PickDto/PartialDto, FK/Opt/Nullable, Audit Redactio
   });
 
   it('OmitConditionDto tự loại deletedAt & array, đồng thời mở lọc theo khóa ngoại @ManyToOne FK', () => {
-    const meta = getConditionQueryMeta(CourseConditionDto);
+    const meta = conditionMeta(CourseConditionDto);
     expect(meta?.filterable).toContain('dept');
     expect(meta?.filterable).not.toContain('deletedAt');
     expect(meta?.filterable).not.toContain('tags');
@@ -198,13 +191,13 @@ describe('Base Hardening — PickDto/PartialDto, FK/Opt/Nullable, Audit Redactio
         user?.role === Role.ADMIN ? {} : { ownerId: user?.id ?? 'anonymous' },
     };
 
-    const normalUser: IAuthUser = {
+    const normalUser: AuthUser = {
       id: 'lecturer-42',
       email: 'gv@qldt.edu.vn',
       role: Role.USER,
       sessionId: 's-1',
     };
-    const adminUser: IAuthUser = {
+    const adminUser: AuthUser = {
       id: 'admin-1',
       email: 'admin@qldt.edu.vn',
       role: Role.ADMIN,

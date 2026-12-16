@@ -1,81 +1,141 @@
-import type { FilterQuery } from '@mikro-orm/core';
-import type { BaseEntity } from '@/common/entity/base.entity';
-import type { BaseRepository } from '@/infra/repositories/common/base-repository.interface';
-import type {
-  ActionContext,
-  BulkResult,
-  PageResult,
-  QueryOptions,
-} from '@/infra/repositories/common/repository.types';
+import type { BaseRecord } from '@/common/entity/base.entity';
+import {
+  assertFound,
+  type ActionContext,
+  type BaseRepository,
+  type BulkResult,
+  type PageResult,
+  type QueryOptions,
+  type TxHandle,
+  type WhereFilter,
+} from '@/infra/repositories/common/repository';
+
+export interface BaseServiceOptions {
+  notFoundCode?: string;
+}
 
 export abstract class BaseService<
-  E extends BaseEntity,
+  E extends BaseRecord,
   C extends object = Partial<E>,
   U extends object = Partial<E>,
   R extends BaseRepository<E> = BaseRepository<E>,
 > {
-  constructor(public readonly repo: R) {}
+  constructor(
+    public readonly repo: R,
+    protected readonly options?: BaseServiceOptions,
+  ) {}
 
   getPage(
-    where?: FilterQuery<E>,
+    where?: WhereFilter<E>,
     opts?: QueryOptions<E>,
   ): Promise<PageResult<E>> {
     return this.repo.getPage(where, opts);
   }
 
-  getMany(where?: FilterQuery<E>, opts?: QueryOptions<E>): Promise<E[]> {
+  getMany(where?: WhereFilter<E>, opts?: QueryOptions<E>): Promise<E[]> {
     return this.repo.getMany(where, opts);
   }
 
-  getOne(where: FilterQuery<E>, opts?: QueryOptions<E>): Promise<E> {
-    return this.repo.getOne(where, opts);
+  private async readOne(
+    fetch: (opts?: QueryOptions<E>) => Promise<E | null>,
+    opts?: QueryOptions<E>,
+  ): Promise<E | null> {
+    const code = this.options?.notFoundCode;
+    if (code && !opts?.nullable) {
+      return assertFound(await fetch({ ...opts, nullable: true }), false, code);
+    }
+    return fetch(opts);
   }
 
-  getById(id: string, opts?: QueryOptions<E>): Promise<E> {
-    return this.repo.getById(id, opts);
+  getOne(
+    where: WhereFilter<E>,
+    opts: QueryOptions<E> & { nullable: true },
+  ): Promise<E | null>;
+  getOne(
+    where: WhereFilter<E>,
+    opts?: QueryOptions<E> & { nullable?: false },
+  ): Promise<E>;
+  getOne(where: WhereFilter<E>, opts?: QueryOptions<E>): Promise<E | null>;
+  getOne(where: WhereFilter<E>, opts?: QueryOptions<E>): Promise<E | null> {
+    return this.readOne((o) => this.repo.getOne(where, o), opts);
   }
 
-  findOne(where: FilterQuery<E>, opts?: QueryOptions<E>): Promise<E | null> {
-    return this.repo.findOne(where, opts);
+  getById(
+    id: string,
+    opts: QueryOptions<E> & { nullable: true },
+  ): Promise<E | null>;
+  getById(
+    id: string,
+    opts?: QueryOptions<E> & { nullable?: false },
+  ): Promise<E>;
+  getById(id: string, opts?: QueryOptions<E>): Promise<E | null>;
+  getById(id: string, opts?: QueryOptions<E>): Promise<E | null> {
+    return this.readOne((o) => this.repo.getById(id, o), opts);
   }
 
-  findById(id: string, opts?: QueryOptions<E>): Promise<E | null> {
-    return this.repo.findById(id, opts);
+  getMap(
+    keyField: keyof E & string,
+    where?: WhereFilter<E>,
+    opts?: QueryOptions<E>,
+  ): Promise<Map<string, E>> {
+    return this.repo.getMap(keyField, where, opts);
   }
 
-  create(dto: C, opts?: ActionContext): Promise<E> {
+  count(where?: WhereFilter<E>, opts?: QueryOptions<E>): Promise<number> {
+    return this.repo.count(where, opts);
+  }
+
+  exists(where: WhereFilter<E>, opts?: QueryOptions<E>): Promise<boolean> {
+    return this.repo.exists(where, opts);
+  }
+
+  transactional<T>(
+    fn: (tx: TxHandle) => Promise<T>,
+    existingTx?: TxHandle,
+  ): Promise<T> {
+    return this.repo.transactional(fn, existingTx);
+  }
+
+  create(dto: C, opts?: ActionContext<E>): Promise<E> {
     return this.repo.create(dto, opts);
   }
 
-  updateById(id: string, dto: U, opts?: ActionContext): Promise<E> {
+  updateById(id: string, dto: U, opts?: ActionContext<E>): Promise<E> {
     return this.repo.updateById(id, dto, opts);
   }
 
-  updateOne(where: FilterQuery<E>, dto: U, opts?: ActionContext): Promise<E> {
+  updateOne(
+    where: WhereFilter<E>,
+    dto: U,
+    opts?: ActionContext<E>,
+  ): Promise<E> {
     return this.repo.updateOne(where, dto, opts);
   }
 
   updateMany(
-    where: FilterQuery<E>,
+    where: WhereFilter<E>,
     dto: U,
-    opts?: ActionContext,
+    opts?: ActionContext<E>,
   ): Promise<BulkResult> {
     return this.repo.updateMany(where, dto, opts);
   }
 
-  deleteById(id: string, opts?: ActionContext): Promise<void> {
+  deleteById(id: string, opts?: ActionContext<E>): Promise<void> {
     return this.repo.deleteById(id, opts);
   }
 
-  deleteOne(where: FilterQuery<E>, opts?: ActionContext): Promise<void> {
+  deleteOne(where: WhereFilter<E>, opts?: ActionContext<E>): Promise<void> {
     return this.repo.deleteOne(where, opts);
   }
 
-  deleteMany(where: FilterQuery<E>, opts?: ActionContext): Promise<BulkResult> {
+  deleteMany(
+    where: WhereFilter<E>,
+    opts?: ActionContext<E>,
+  ): Promise<BulkResult> {
     return this.repo.deleteMany(where, opts);
   }
 
-  restore(id: string, opts?: ActionContext): Promise<E> {
+  restore(id: string, opts?: ActionContext<E>): Promise<E> {
     return this.repo.restore(id, opts);
   }
 }

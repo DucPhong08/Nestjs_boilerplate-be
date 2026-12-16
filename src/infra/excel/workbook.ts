@@ -1,15 +1,19 @@
 import type { Writable } from 'stream';
 import * as exceljs from 'exceljs';
 import { AppError, type ErrorDetail } from '@/common/errors/app.error';
-import { MAX_IMPORT_ROWS } from '@/infra/repositories/common/repository.types';
+import { readProp } from '@/common/utils';
+import { MAX_IMPORT_ROWS } from '@/infra/repositories/common/repository';
 
-export type ColumnType =
-  | 'string'
-  | 'number'
-  | 'boolean'
-  | 'date'
-  | 'enum'
-  | 'email';
+export const COLUMN_TYPES = [
+  'string',
+  'number',
+  'boolean',
+  'date',
+  'enum',
+  'email',
+] as const;
+
+export type ColumnType = (typeof COLUMN_TYPES)[number];
 
 export interface ColumnDef {
   label: string;
@@ -42,21 +46,11 @@ export interface ErrorSheetRow {
   errorText: string;
 }
 
-function readProp(target: object, key: string): unknown {
-  return (target as Record<string, unknown>)[key];
-}
-
 export function cellToText(val: unknown): string {
   if (typeof val === 'string') return val;
   if (typeof val === 'number' || typeof val === 'boolean') return String(val);
   if (val instanceof Date) return val.toISOString();
   return '';
-}
-
-function toArrayBuffer(buf: Buffer): ArrayBuffer {
-  const copy = new Uint8Array(buf.byteLength);
-  copy.set(buf);
-  return copy.buffer;
 }
 
 function colLetter(colIdx1Based: number): string {
@@ -87,7 +81,7 @@ export function escapeFormula(value: unknown): unknown {
     : value;
 }
 
-export function resolveColumns(
+export function sheetColumns(
   columns: Record<string, ColumnDef | undefined> | undefined,
   mode: 'import' | 'export',
 ): ResolvedColumn[] {
@@ -115,7 +109,7 @@ export function resolveColumns(
     .sort((a, b) => a.order - b.order);
 }
 
-function attachEnumValidations(
+function applyEnumList(
   cols: ResolvedColumn[],
   dataSheet: exceljs.Worksheet,
   enumSheet: exceljs.Worksheet,
@@ -148,9 +142,7 @@ function attachEnumValidations(
   });
 }
 
-export async function buildTemplateBuffer(
-  cols: ResolvedColumn[],
-): Promise<Buffer> {
+export async function templateBuffer(cols: ResolvedColumn[]): Promise<Buffer> {
   if (!cols.length) throw AppError.badRequest('IMPORT_COLUMNS_NOT_CONFIGURED');
 
   const wb = new exceljs.Workbook();
@@ -180,7 +172,7 @@ export async function buildTemplateBuffer(
   }
   if (Object.keys(sample).length) dataSheet.addRow(sample);
 
-  attachEnumValidations(cols, dataSheet, enumSheet);
+  applyEnumList(cols, dataSheet, enumSheet);
 
   guideSheet.columns = [
     { header: 'Tên cột', key: 'label', width: 26 },
@@ -237,7 +229,9 @@ export async function parseExcelBuffer(
   if (!buffer.length) throw AppError.badRequest('IMPORT_EMPTY_FILE');
   const wb = new exceljs.Workbook();
   try {
-    await wb.xlsx.load(toArrayBuffer(buffer));
+    const copy = new Uint8Array(buffer.byteLength);
+    copy.set(buffer);
+    await wb.xlsx.load(copy.buffer);
   } catch {
     throw AppError.badRequest('INVALID_EXCEL_FILE');
   }
@@ -291,7 +285,7 @@ export async function parseExcelBuffer(
   return out;
 }
 
-export async function buildErrorBuffer(
+export async function errorBuffer(
   cols: ResolvedColumn[],
   rows: ErrorSheetRow[],
 ): Promise<Buffer> {
@@ -348,15 +342,15 @@ function formatExportCell(val: unknown, col: ResolvedColumn): unknown {
     const d = val instanceof Date ? val : new Date(cellToText(val));
     if (Number.isNaN(d.getTime())) return '';
     const pad = (n: number) => String(n).padStart(2, '0');
-    const base = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+    const base = `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
     return col.format?.includes('HH:mm')
-      ? `${base} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+      ? `${base} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
       : base;
   }
   return escapeFormula(val);
 }
 
-export async function writeExportWorkbook(
+export async function writeWorkbook(
   stream: Writable,
   cols: ResolvedColumn[],
   batches: AsyncIterable<readonly object[]>,

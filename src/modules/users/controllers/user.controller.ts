@@ -1,13 +1,15 @@
 import { Body, Controller, Patch } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { Role } from '@/common/constants/role.constant';
-import { Authorize } from '@/common/decorators/authorize.decorator';
-import { ReqUser } from '@/common/decorators/request-user.decorator';
+import { Role } from '@/common/constants';
+import { Authorize, ReqUser } from '@/common/decorators';
 import { BaseController } from '@/infra/controllers/base.controller';
-import { CreateUserDto } from '../dto/create-user.dto';
-import { ImportUserDto } from '../dto/import-user.dto';
-import { UpdateProfileDto, UpdateUserDto } from '../dto/update-user.dto';
-import { UserConditionDto } from '../dto/user-condition.dto';
+import {
+  CreateUserDto,
+  ImportUserDto,
+  UpdateProfileDto,
+  UpdateUserDto,
+  UserConditionDto,
+} from '../dto/user.dto';
 import { User } from '../entities/user.entity';
 import { UserService } from '../services/user.service';
 

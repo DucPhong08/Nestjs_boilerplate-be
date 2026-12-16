@@ -1,18 +1,17 @@
 import { Controller, Delete, ExecutionContext, Get } from '@nestjs/common';
 import { DiscoveryModule, Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { Entity } from '@mikro-orm/core';
-import { Role } from '@/common/constants/role.constant';
-import { Authorize } from '@/common/decorators/authorize.decorator';
-import { Public } from '@/common/decorators/public.decorator';
+import { Role } from '@/common/constants';
+import { Authorize, Public } from '@/common/decorators';
 import { BaseEntity } from '@/common/entity/base.entity';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
-import { BaseController } from '@/infra/controllers/base.controller';
-import type { BaseControllerConfig } from '@/infra/controllers/base-controller.types';
+import type { AuthUser } from '@/common/interfaces/auth-user';
+import {
+  BaseController,
+  type BaseControllerConfig,
+} from '@/infra/controllers/base.controller';
 import { RolesGuard } from '@/common/guards/roles.guard';
 import { RoutePolicyScanner } from '@/common/guards/route-policy.scanner';
 
-@Entity()
 class DummyEntity extends BaseEntity {}
 
 const DummyConfig: BaseControllerConfig<DummyEntity> = {
@@ -26,7 +25,7 @@ const DummyConfig: BaseControllerConfig<DummyEntity> = {
 function mockHttpContext(
   handler: (...args: unknown[]) => unknown,
   cls: new (...args: unknown[]) => unknown,
-  user?: IAuthUser,
+  user?: AuthUser,
 ): ExecutionContext {
   return {
     getHandler: () => handler,
@@ -38,13 +37,13 @@ function mockHttpContext(
 }
 
 describe('Phase 2 & 4 — RolesGuard, RoutePolicyScanner & BaseController Policy', () => {
-  const normalUser: IAuthUser = {
+  const normalUser: AuthUser = {
     id: 'u-1',
     email: 'user@example.com',
     role: Role.USER,
     sessionId: 's-1',
   };
-  const adminUser: IAuthUser = {
+  const adminUser: AuthUser = {
     id: 'a-1',
     email: 'admin@example.com',
     role: Role.ADMIN,

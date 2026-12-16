@@ -1,31 +1,32 @@
-import { Entity, Index, ManyToOne, Property, type Opt } from '@mikro-orm/core';
-import { Exclude } from 'class-transformer';
 import { BaseEntity } from '@/common/entity/base.entity';
+import { EntityMeta, Field } from '@/infra/dto/field.decorator';
 import { User } from '@/modules/users/entities/user.entity';
 
-@Entity({ tableName: 'sessions' })
-@Index({ properties: ['user', 'isRevoked'] })
-@Index({ properties: ['refreshTokenHash'] })
+@EntityMeta({ table: 'sessions', softDelete: true })
 export class SessionEntity extends BaseEntity {
-  @ManyToOne(() => User, { deleteRule: 'cascade' })
-  user!: User;
+  @Field({
+    type: 'fk',
+    target: () => User,
+    onDelete: 'cascade',
+    onUpdate: 'cascade',
+  })
+  userId!: string;
 
-  @Exclude()
-  @Property({ length: 128, hidden: true })
+  @Field({ length: 128, hidden: true, index: true })
   refreshTokenHash!: string;
 
-  @Property({ default: false })
-  isRevoked: Opt<boolean> = false;
+  @Field({ type: 'boolean', default: false })
+  isRevoked = false;
 
-  @Property({ nullable: true })
+  @Field({ type: 'timestamptz', nullable: true })
   revokedAt?: Date;
 
-  @Property()
+  @Field({ type: 'timestamptz' })
   expiresAt!: Date;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   ipAddress?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   userAgent?: string;
 }

@@ -82,12 +82,12 @@ export class FacebookStrategy extends PassportStrategy(
 
 export function OAuthGuard(provider: 'google' | 'facebook'): Type<CanActivate> {
   @Injectable()
-  class ConfiguredOAuthGuard extends AuthGuard(provider) {
+  class DynamicOAuthGuard extends AuthGuard(provider) {
     constructor(private readonly config: ConfigService) {
       super({ session: false });
     }
 
-    override canActivate(
+    canActivate(
       context: ExecutionContext,
     ): boolean | Promise<boolean> | Observable<boolean> {
       const clientId = this.config.get<string>(`oauth.${provider}.clientId`);
@@ -98,5 +98,5 @@ export function OAuthGuard(provider: 'google' | 'facebook'): Type<CanActivate> {
     }
   }
 
-  return mixin(ConfiguredOAuthGuard);
+  return mixin(DynamicOAuthGuard);
 }

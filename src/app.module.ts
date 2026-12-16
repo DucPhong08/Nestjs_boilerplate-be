@@ -24,33 +24,33 @@ import {
   I18nModule,
   QueryResolver,
 } from 'nestjs-i18n';
-import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { AppExceptionFilter } from './common/filters/exception.filter';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { RoutePolicyScanner } from './common/guards/route-policy.scanner';
 import { TimeoutInterceptor } from './common/interceptors/timeout.interceptor';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
-import { RequestLoggingMiddleware } from './common/middleware/request-logging.middleware';
-import { createValidationPipe } from './common/pipes/app-validation.pipe';
+import { LoggingMiddleware } from './common/middleware/logging.middleware';
+import { validationPipe } from './common/pipes/validation.pipe';
 import configuration from './config/configuration';
-import {
-  MikroOrmDatabaseModule,
-  MultiOrmMiddleware,
-} from './database/mikro-orm.module';
-import { CacheModule } from './infra/cache/cache.module';
-import { MonitoringModule } from './infra/monitoring/monitoring.module';
-import { WebsocketModule } from './infra/websocket/websocket.module';
+import { hasRedisConfigured, isProd } from './config/env';
+import { DatabaseModule } from './infra/repositories/database.module';
+import { CacheModule } from './infra/cache/redis-cache.service';
+import { MonitoringModule } from './infra/monitoring/monitoring.controller';
+import { WebsocketModule } from './infra/websocket/websocket.gateway';
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { UsersModule } from './modules/users/users.module';
 
-const hasRedis = Boolean(process.env.REDIS_HOST);
+const hasRedis = hasRedisConfigured();
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile:
+        process.env.NODE_ENV === 'test' || Boolean(process.env.JEST_WORKER_ID),
       load: [configuration],
     }),
     ...(hasRedis
@@ -75,7 +75,10 @@ const hasRedis = Boolean(process.env.REDIS_HOST);
       fallbackLanguage: 'vi',
       loaderOptions: {
         path: path.join(__dirname, '/common/i18n/'),
-        watch: true,
+        watch:
+          !isProd() &&
+          process.env.NODE_ENV !== 'test' &&
+          !process.env.JEST_WORKER_ID,
       },
       resolvers: [
         new QueryResolver(['lang', 'l']),
@@ -83,7 +86,7 @@ const hasRedis = Boolean(process.env.REDIS_HOST);
         AcceptLanguageResolver,
       ],
     }),
-    MikroOrmDatabaseModule,
+    DatabaseModule.forRoot(),
     DiscoveryModule,
     CacheModule,
     MonitoringModule,
@@ -97,8 +100,8 @@ const hasRedis = Boolean(process.env.REDIS_HOST);
   ],
   providers: [
     RoutePolicyScanner,
-    { provide: APP_PIPE, useFactory: createValidationPipe },
-    { provide: APP_FILTER, useClass: AllExceptionsFilter },
+    { provide: APP_PIPE, useFactory: validationPipe },
+    { provide: APP_FILTER, useClass: AppExceptionFilter },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
@@ -117,7 +120,7 @@ const hasRedis = Boolean(process.env.REDIS_HOST);
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(MultiOrmMiddleware, RequestLoggingMiddleware).forRoutes({
+    consumer.apply(LoggingMiddleware).forRoutes({
       path: '{*path}',
       method: RequestMethod.ALL,
     });

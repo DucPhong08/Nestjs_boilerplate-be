@@ -1,22 +1,25 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { FilterQuery } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
-import { Role } from '@/common/constants/role.constant';
-import { num } from '@/config/env';
+import { Role } from '@/common/constants';
+import { cleanEmail } from '@/common/utils';
 import type { AuthConfig } from '@/config/configuration';
-import { InjectRepository } from '@/infra/repositories/common/repository';
+import { num } from '@/config/env';
 import type {
   ActionContext,
   BulkResult,
-} from '@/infra/repositories/common/repository.types';
+  WhereFilter,
+} from '@/infra/repositories/common/repository';
 import { BaseService } from '@/infra/services/base.service';
 import type { OAuthProfile } from '@/modules/auth/auth.types';
-import type { CreateUserDto } from '../dto/create-user.dto';
-import type { ImportUserDto } from '../dto/import-user.dto';
-import type { UpdateProfileDto, UpdateUserDto } from '../dto/update-user.dto';
+import type {
+  CreateUserDto,
+  ImportUserDto,
+  UpdateProfileDto,
+  UpdateUserDto,
+} from '../dto/user.dto';
 import { User } from '../entities/user.entity';
-import type { UserRepository } from '../repositories/user-repository.interface';
+import { UserRepository } from '../repositories/user.repository';
 
 @Injectable()
 export class UserService extends BaseService<
@@ -26,7 +29,7 @@ export class UserService extends BaseService<
   UserRepository
 > {
   constructor(
-    @InjectRepository(User) userRepo: UserRepository,
+    userRepo: UserRepository,
     private readonly config: ConfigService,
   ) {
     super(userRepo);
@@ -37,75 +40,95 @@ export class UserService extends BaseService<
     return bcrypt.hash(raw, rounds);
   }
 
-  override async create(
-    dto: CreateUserDto,
-    ctx?: ActionContext,
-  ): Promise<User> {
+  async create(dto: CreateUserDto, ctx?: ActionContext<User>): Promise<User> {
+    const email = cleanEmail(dto.email);
     const password = await this.hash(dto.password);
-    return super.create({ ...dto, password }, ctx);
+    return super.create({ ...dto, email, password }, ctx);
   }
 
-  private async prepareUpdate(dto: UpdateUserDto): Promise<UpdateUserDto> {
+  private async toUpdateDto(dto: UpdateUserDto): Promise<UpdateUserDto> {
     const next: UpdateUserDto = { ...dto };
-    if (next.email) next.email = next.email.trim().toLowerCase();
+    if (next.email) next.email = cleanEmail(next.email);
     if (next.password) next.password = await this.hash(next.password);
     return next;
   }
 
-  override async updateById(
+  async updateById(
     id: string,
     dto: UpdateUserDto,
-    ctx?: ActionContext,
+    ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateById(id, await this.prepareUpdate(dto), ctx);
+    return super.updateById(id, await this.toUpdateDto(dto), ctx);
   }
 
-  override async updateOne(
-    where: FilterQuery<User>,
+  async updateOne(
+    where: WhereFilter<User>,
     dto: UpdateUserDto,
-    ctx?: ActionContext,
+    ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateOne(where, await this.prepareUpdate(dto), ctx);
+    return super.updateOne(where, await this.toUpdateDto(dto), ctx);
   }
 
-  override async updateMany(
-    where: FilterQuery<User>,
+  async updateMany(
+    where: WhereFilter<User>,
     dto: UpdateUserDto,
-    ctx?: ActionContext,
+    ctx?: ActionContext<User>,
   ): Promise<BulkResult> {
-    return super.updateMany(where, await this.prepareUpdate(dto), ctx);
+    return super.updateMany(where, await this.toUpdateDto(dto), ctx);
   }
 
-  updateProfile(userId: string, dto: UpdateProfileDto): Promise<User> {
-    return this.updateById(userId, dto);
+  updateProfile(
+    userId: string,
+    dto: UpdateProfileDto,
+    ctx?: ActionContext<User>,
+  ): Promise<User> {
+    return this.updateById(userId, dto, ctx);
   }
 
-  recordFailedLogin(
+  failLogin(
     userId: string,
     maxAttempts: number,
     lockUntil: Date,
   ): Promise<void> {
-    return this.repo.recordFailedLogin(userId, maxAttempts, lockUntil);
+    return this.repo.failLogin(userId, maxAttempts, lockUntil);
   }
 
-  resetLoginAttempts(userId: string): Promise<User> {
-    return this.repo.resetLoginAttempts(userId);
+  resetLogin(userId: string, ctx?: ActionContext<User>): Promise<User> {
+    return this.repo.updateById(
+      userId,
+      { failedLoginAttempts: 0, lockedUntil: null },
+      ctx,
+    );
   }
 
-  createOAuthUser(email: string, profile: OAuthProfile): Promise<User> {
-    return this.repo.create({
-      email,
-      firstName: profile.firstName,
-      lastName: profile.lastName,
-      provider: profile.provider,
-      avatar: profile.avatar,
-      isActive: true,
-      role: Role.USER,
-    });
+  createOAuth(
+    email: string,
+    profile: OAuthProfile,
+    ctx?: ActionContext<User>,
+  ): Promise<User> {
+    return this.repo.create(
+      {
+        email: cleanEmail(email),
+        firstName: profile.firstName,
+        lastName: profile.lastName,
+        provider: profile.provider,
+        avatar: profile.avatar,
+        isActive: true,
+        role: Role.USER,
+      },
+      ctx,
+    );
   }
 
-  syncOAuthAvatar(userId: string, avatar?: string): Promise<User> {
-    return this.repo.updateById(userId, { avatar });
+  syncAvatar(
+    userId: string,
+    avatar?: string,
+    ctx?: ActionContext<User>,
+  ): Promise<User> {
+    if (avatar === undefined) {
+      return this.getById(userId, { tx: ctx?.tx, scope: ctx?.scope });
+    }
+    return this.repo.updateById(userId, { avatar }, ctx);
   }
 
   static async hashImportRows(rows: ImportUserDto[]): Promise<Partial<User>[]> {
@@ -116,6 +139,7 @@ export class UserService extends BaseService<
       const hashed = await Promise.all(
         rows.slice(i, i + batchSize).map(async (row) => ({
           ...row,
+          email: cleanEmail(row.email),
           password: await bcrypt.hash(row.password, rounds),
         })),
       );
