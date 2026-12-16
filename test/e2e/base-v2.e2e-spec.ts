@@ -1,38 +1,37 @@
 import { Controller, Injectable, INestApplication, Post } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { MikroOrmModule } from '@mikro-orm/nestjs';
-import { Entity, MikroORM, Property, type Opt } from '@mikro-orm/core';
 import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import { AppModule } from '@/app.module';
 import { BaseEntity } from '@/common/entity/base.entity';
 import { AppError, type ErrorDetail } from '@/common/errors/app.error';
-import { Authorize } from '@/common/decorators/authorize.decorator';
-import { Role } from '@/common/constants/role.constant';
-import { DB_CONTEXTS, DB_ORMS } from '@/database/database.constants';
-import { ENTITY_REGISTRY } from '@/database/entity-registry';
-import { User } from '@/modules/users/entities/user.entity';
-import { AuditLog } from '@/modules/audit-logs/entities/audit-log.entity';
+import { Authorize } from '@/common/decorators';
+import { Role } from '@/common/constants';
 import { BaseController } from '@/infra/controllers/base.controller';
-import { MonitoringController } from '@/infra/monitoring/monitoring.controller';
-import type { BaseRepository } from '@/infra/repositories/common/base-repository.interface';
+import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
 import {
-  InjectRepo,
-  provideRepo,
+  InjectPgPool,
+  PG_POOL_LOGS,
+  PG_POOL_MAIN,
+  type PgPool,
+} from '@/infra/repositories/postgres/postgres.module';
+import { EntityMeta, Field } from '@/infra/dto/field.decorator';
+import {
+  DB_CONTEXTS,
+  type PageResult,
 } from '@/infra/repositories/common/repository';
-import type { PageResult } from '@/infra/repositories/common/repository.types';
-import { MikroOrmRepository } from '@/infra/repositories/mikro-orm/mikro-orm.repository';
 import { BaseService } from '@/infra/services/base.service';
+import { resetLogsSchema, resetMainSchema } from './e2e-db.helpers';
 
-// 1. Entity KHÔNG bật xoá mềm (kế thừa BaseEntity -> KHÔNG có cột deleted_at)
-@Entity({ tableName: 'p3_hard_tags' })
+// 1. Entity KHÔNG bật xoá mềm
+@EntityMeta({ table: 'p3_hard_tags' })
 class HardTag extends BaseEntity {
-  @Property({ unique: true })
+  @Field()
   slug!: string;
 
-  @Property()
+  @Field()
   name!: string;
 }
 
@@ -54,12 +53,20 @@ class UpdateHardTagDto {
 }
 
 @Injectable()
+class HardTagRepository extends RawRepository<HardTag> {
+  constructor(@InjectPgPool(DB_CONTEXTS.MAIN) pool: PgPool) {
+    super(pool, HardTag);
+  }
+}
+
+@Injectable()
 class HardTagService extends BaseService<
   HardTag,
   CreateHardTagDto,
-  UpdateHardTagDto
+  UpdateHardTagDto,
+  HardTagRepository
 > {
-  constructor(@InjectRepo(HardTag) repo: BaseRepository<HardTag>) {
+  constructor(repo: HardTagRepository) {
     super(repo);
   }
 
@@ -110,24 +117,24 @@ class HardTagController extends BaseController({
 }
 
 // 2. Entity CÓ bật xoá mềm opt-in qua Resource (softDelete: true)
-@Entity({ tableName: 'p3_soft_accounts' })
+@EntityMeta({ table: 'p3_soft_accounts', softDelete: true })
 class SoftAccount extends BaseEntity {
-  @Property({ unique: true })
+  @Field()
   email!: string;
 
-  @Property()
+  @Field()
   fullName!: string;
 
-  @Property({ default: Role.USER })
-  role: Opt<Role> = Role.USER;
+  @Field({ default: Role.USER })
+  role: Role = Role.USER;
 
-  @Property({ default: true })
-  isActive: Opt<boolean> = true;
+  @Field({ type: 'boolean', default: true })
+  isActive = true;
 
-  @Property({ default: 0 })
-  failedLoginAttempts: Opt<number> = 0;
+  @Field({ type: 'number', default: 0 })
+  failedLoginAttempts = 0;
 
-  @Property({ hidden: true, nullable: true })
+  @Field({ hidden: true, nullable: true })
   secretHash?: string;
 }
 
@@ -147,12 +154,19 @@ class UpdateSoftAccountDto {
 }
 
 @Injectable()
+class SoftAccountRepository extends RawRepository<SoftAccount> {
+  constructor(@InjectPgPool(DB_CONTEXTS.MAIN) pool: PgPool) {
+    super(pool, SoftAccount);
+  }
+}
+
+@Injectable()
 class SoftAccountService extends BaseService<
   SoftAccount,
   CreateSoftAccountDto,
   UpdateSoftAccountDto
 > {
-  constructor(@InjectRepo(SoftAccount) repo: BaseRepository<SoftAccount>) {
+  constructor(repo: SoftAccountRepository) {
     super(repo);
   }
 }
@@ -204,8 +218,8 @@ interface AuthData {
 describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
   let app: INestApplication;
   let baseUrl = '';
-  let mainOrm!: MikroORM;
-  let logsOrm!: MikroORM;
+  let mainPool!: PgPool;
+  let logsPool!: PgPool;
   let userToken = '';
   let adminToken = '';
 
@@ -231,37 +245,48 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
   };
 
   beforeAll(async () => {
-    ENTITY_REGISTRY[DB_CONTEXTS.MAIN].push(HardTag, SoftAccount);
-
     const mod = await Test.createTestingModule({
-      imports: [
-        AppModule,
-        MikroOrmModule.forFeature({
-          entities: [HardTag, SoftAccount],
-          contextName: DB_CONTEXTS.MAIN,
-        }),
-      ],
+      imports: [AppModule],
       controllers: [HardTagController, SoftAccountController],
       providers: [
-        provideRepo(HardTag),
+        HardTagRepository,
         HardTagService,
-        provideRepo(SoftAccount),
+        SoftAccountRepository,
         SoftAccountService,
       ],
     }).compile();
 
     app = mod.createNestApplication({ logger: false });
 
-    const orms = app.get<MikroORM[]>(DB_ORMS);
-    const [firstOrm, secondOrm] = orms;
-    if (!firstOrm || !secondOrm) throw new Error('Missing DB contexts');
-    mainOrm = firstOrm;
-    logsOrm = secondOrm;
+    mainPool = app.get<PgPool>(PG_POOL_MAIN);
+    logsPool = app.get<PgPool>(PG_POOL_LOGS);
 
-    await mainOrm.schema.dropSchema();
-    await logsOrm.schema.dropSchema();
-    await mainOrm.schema.updateSchema();
-    await logsOrm.schema.updateSchema();
+    await resetMainSchema(mainPool);
+    await resetLogsSchema(logsPool);
+    await mainPool.query(`
+      DROP TABLE IF EXISTS "p3_hard_tags" CASCADE;
+      DROP TABLE IF EXISTS "p3_soft_accounts" CASCADE;
+      CREATE TABLE "p3_hard_tags" (
+        "id" varchar(255) NOT NULL PRIMARY KEY,
+        "created_at" timestamptz NOT NULL,
+        "updated_at" timestamptz NOT NULL,
+        "deleted_at" timestamptz NULL DEFAULT NULL,
+        "slug" varchar(255) NOT NULL UNIQUE,
+        "name" varchar(255) NOT NULL
+      );
+      CREATE TABLE "p3_soft_accounts" (
+        "id" varchar(255) NOT NULL PRIMARY KEY,
+        "created_at" timestamptz NOT NULL,
+        "updated_at" timestamptz NOT NULL,
+        "deleted_at" timestamptz NULL DEFAULT NULL,
+        "email" varchar(255) NOT NULL UNIQUE,
+        "full_name" varchar(255) NOT NULL,
+        "role" varchar(255) NOT NULL DEFAULT 'user',
+        "is_active" boolean NOT NULL DEFAULT true,
+        "failed_login_attempts" int NOT NULL DEFAULT 0,
+        "secret_hash" varchar(255) NULL
+      );
+    `);
 
     await app.init();
     await app.listen(0, '127.0.0.1');
@@ -289,21 +314,15 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
       },
     });
     if (!regAdmin.body.success) throw new Error('Failed admin register');
-    await mainOrm.em
-      .fork()
-      .nativeUpdate(
-        User,
-        { id: regAdmin.body.data.user.id },
-        { role: Role.ADMIN },
-      );
+    await mainPool.query('UPDATE "users" SET "role" = $1 WHERE "id" = $2', [
+      Role.ADMIN,
+      regAdmin.body.data.user.id,
+    ]);
     adminToken = regAdmin.body.data.accessToken;
   }, 30000);
 
   afterAll(async () => {
     if (app) await app.close();
-    for (const orm of [mainOrm, logsOrm]) {
-      if (orm && (await orm.isConnected())) await orm.close(true);
-    }
   });
 
   it('1. Swagger OpenAPI JSON & Disabled Routes: route trong except KHÔNG được mount (404 cho mọi role) và biến mất hoàn toàn khỏi Swagger JSON', async () => {
@@ -432,10 +451,11 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
     );
 
     // Đảm bảo 0 dòng nào lọt xuống DB
-    const countInDb = await mainOrm.em
-      .fork()
-      .count(SoftAccount, { email: 'hacked@example.com' });
-    expect(countInDb).toBe(0);
+    const countRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p3_soft_accounts" WHERE "email" = $1',
+      ['hacked@example.com'],
+    );
+    expect(Number(countRes.rows[0]?.cnt ?? 0)).toBe(0);
 
     // Tạo hợp lệ rồi tạo trùng email -> DB unique ném lỗi, AllExceptionsFilter map sang 409 EMAIL_TAKEN
     const first = await api<SoftAccount>('POST', '/p3-accounts', {
@@ -456,12 +476,13 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
 
   it('4. Soft Delete Opt-In theo Resource config & 404 RECORD_NOT_FOUND: HardTag xoá cứng thật khỏi DB; SoftAccount ẩn dòng xoá khỏi Role.USER', async () => {
     // Mọi thực thể kế thừa duy nhất 1 BaseEntity chuẩn; hành vi xoá mềm do config softDelete quyết định
-    const cols = await (mainOrm.em
-      .getConnection()
-      .execute(
-        `SELECT table_name, column_name FROM information_schema.columns WHERE table_name IN ('p3_hard_tags', 'p3_soft_accounts', 'settings') AND column_name = 'deleted_at'`,
-      ) as Promise<Array<{ table_name: string; column_name: string }>>);
-    expect(cols).toHaveLength(3);
+    const cols = await mainPool.query<{
+      table_name: string;
+      column_name: string;
+    }>(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE table_name IN ('p3_hard_tags', 'p3_soft_accounts', 'settings') AND column_name = 'deleted_at'`,
+    );
+    expect(cols.rows).toHaveLength(3);
 
     // HardTag (softDelete mặc định = false): DELETE xoá cứng vật lý khỏi DB, gọi lại DELETE trả 404 RECORD_NOT_FOUND
     const tag = await api<HardTag>('POST', '/p3-tags', {
@@ -476,10 +497,11 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
         })
       ).status,
     ).toBe(204);
-    const hardRemaining = await mainOrm.em
-      .fork()
-      .count(HardTag, { id: tag.body.data.id }, { filters: false });
-    expect(hardRemaining).toBe(0);
+    const hardRemRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p3_hard_tags" WHERE "id" = $1',
+      [tag.body.data.id],
+    );
+    expect(Number(hardRemRes.rows[0]?.cnt ?? 0)).toBe(0);
     const secondDelTag = await api('DELETE', `/p3-tags/${tag.body.data.id}`, {
       token: adminToken,
     });
@@ -579,7 +601,7 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
       expect(badOp.body.error.code).toBe('QUERY_OPERATOR_NOT_ALLOWED');
     }
 
-    // Seed thêm 1 tag thứ 2 để kiểm chứng withTotal=false trả hasNext=true khi còn trang kế tiếp
+    // Seed thêm 1 tag thứ 2 để kiểm chứng phân trang với limit=1 và streamKeyset
     await api('POST', '/p3-tags', {
       token: adminToken,
       body: { slug: 'typescript', name: 'TypeScript' },
@@ -593,7 +615,8 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
     expect(noTotal.status).toBe(200);
     if (!noTotal.body.success) throw new Error('Expected 200');
     expect(noTotal.body.data.total).toBe(-1);
-    expect(noTotal.body.data.hasNext).toBe(true);
+    expect(noTotal.body.data.totalPages).toBe(-1);
+    expect(noTotal.body.data.data).toHaveLength(1);
 
     // streamKeyset đọc theo lô không nghẽn IdentityMap
     const tagService = app.get(HardTagService);
@@ -611,74 +634,14 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
       token: adminToken,
     });
     expect(txAbort.status).toBe(422);
-    const leakedTxRows = await mainOrm.em.fork().count(HardTag, {
-      slug: { $like: 'tx-rolled-back-%' },
-    });
-    expect(leakedTxRows).toBe(0);
+    const leakedRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p3_hard_tags" WHERE "slug" LIKE $1',
+      ['tx-rolled-back-%'],
+    );
+    expect(Number(leakedRes.rows[0]?.cnt ?? 0)).toBe(0);
   });
 
-  it('6. Dual-DB thực tế: PostgreSQL (main) + MongoDB (logs trên 127.0.0.1:27018) khởi động và đọc/ghi đồng thời thành công', async () => {
-    const prevDriver = process.env.DB_LOGS_DRIVER;
-    const prevUri = process.env.DB_LOGS_URI;
-    const prevDb = process.env.DB_LOGS_DATABASE;
-
-    process.env.DB_LOGS_DRIVER = 'mongodb';
-    process.env.DB_LOGS_URI = 'mongodb://127.0.0.1:27018/hoc_tap_logs_dual_p3';
-    process.env.DB_LOGS_DATABASE = 'hoc_tap_logs_dual_p3';
-
-    let dualOrms: MikroORM[] = [];
-    try {
-      const dualMod = await Test.createTestingModule({
-        imports: [AppModule],
-      }).compile();
-      const dualApp = dualMod.createNestApplication({ logger: false });
-      await dualApp.init();
-
-      dualOrms = dualApp.get<MikroORM[]>(DB_ORMS);
-      const [pgOrm, mongoOrm] = dualOrms;
-      if (!pgOrm || !mongoOrm) throw new Error('Expected 2 ORMs');
-
-      expect(pgOrm.config.getDriver().constructor.name).toBe(
-        'PostgreSqlDriver',
-      );
-      expect(mongoOrm.config.getDriver().constructor.name).toBe('MongoDriver');
-
-      const mongoRepo = new MikroOrmRepository(mongoOrm.em.fork(), AuditLog);
-      const createdLog = await mongoRepo.create({
-        action: 'DUAL_DB_VERIFIED',
-        entityType: 'user',
-        uId: 'u-dual-1',
-      });
-      expect(typeof createdLog.id).toBe('string');
-
-      const fetched = await mongoRepo.getById(createdLog.id);
-      expect(fetched.action).toBe('DUAL_DB_VERIFIED');
-
-      await mongoRepo.deleteById(createdLog.id);
-      await expect(mongoRepo.getById(createdLog.id)).rejects.toMatchObject({
-        status: 404,
-        code: 'RECORD_NOT_FOUND',
-      });
-
-      const dualMonitor = new MonitoringController(dualOrms);
-      const dualReady = await dualMonitor.ready();
-      expect(dualReady).toMatchObject({
-        status: 'ready',
-        databases: { main: 'up', logs: 'up' },
-      });
-
-      await dualApp.close();
-    } finally {
-      for (const orm of dualOrms) {
-        if (await orm.isConnected()) await orm.close(true);
-      }
-      process.env.DB_LOGS_DRIVER = prevDriver;
-      process.env.DB_LOGS_URI = prevUri;
-      process.env.DB_LOGS_DATABASE = prevDb;
-    }
-  });
-
-  it('7. Opt-in SoftDelete & Import DTO Poka-Yoke + Base Default Limit=10 + Raw SQL & QueryBuilder tham gia cùng Transaction', async () => {
+  it('7. Opt-in SoftDelete & Import DTO Poka-Yoke + Base Default Limit=10 + Raw SQL tham gia cùng Transaction', async () => {
     // 7a. BaseController mặc định không mở /restore khi không bật softDelete, và bắt buộc dto.import khi bật import
     const DefaultHardCtrl = BaseController({ entity: SoftAccount });
     const ExplicitSoftCtrl = BaseController({
@@ -705,16 +668,10 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
     if (!defaultPage.body.success) throw new Error('Expected success');
     expect(defaultPage.body.data.limit).toBe(10);
 
-    // 7c. Escape hatch repo.qb() & repo.raw() chạy tham số hoá và rollback nguyên tử cùng transaction
+    // 7c. Escape hatch repo.raw() chạy tham số hoá và rollback nguyên tử cùng transaction
     const tagService = app.get(HardTagService);
     const slugMap = await tagService.repo.getMap('slug', { slug: 'nestjs' });
     expect(slugMap.get('nestjs')?.name).toBe('NestJS');
-
-    const qbCount = await tagService.repo
-      .qb('t')
-      .where({ slug: 'nestjs' })
-      .getCount();
-    expect(qbCount).toBe(1);
 
     await expect(
       tagService.repo.transactional(async (tx) => {
@@ -723,7 +680,7 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
           { tx },
         );
         const insideTx = await tagService.repo.raw<{ slug: string }>(
-          'select slug from p3_hard_tags where slug = ?',
+          'select slug from p3_hard_tags where slug = $1',
           ['tx-rollback-raw'],
           tx,
         );
@@ -733,7 +690,7 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
     ).rejects.toThrow('Force rollback');
 
     const afterRollback = await tagService.repo.raw<{ slug: string }>(
-      'select slug from p3_hard_tags where slug = ?',
+      'select slug from p3_hard_tags where slug = $1',
       ['tx-rollback-raw'],
     );
     expect(afterRollback).toHaveLength(0);
@@ -830,21 +787,20 @@ describe('Phase 3 — Base v2 End-to-End & Dual-DB Acceptance Suite', () => {
     });
     expect(bulkUpd.status).toBe(200);
 
-    const dbUser = await mainOrm.em
-      .fork()
-      .findOneOrFail(User, { id: bulkUserId });
-    expect(dbUser.password).not.toBe('NewBulkPassword456!');
-    expect(dbUser.password?.startsWith('$2b$')).toBe(true);
+    const dbUserRes = await mainPool.query<{ password: string }>(
+      'SELECT "password" FROM "users" WHERE "id" = $1',
+      [bulkUserId],
+    );
+    const dbPassword = dbUserRes.rows[0]?.password;
+    expect(dbPassword).not.toBe('NewBulkPassword456!');
+    expect(dbPassword?.startsWith('$2b$')).toBe(true);
 
     await new Promise((r) => setTimeout(r, 80));
-    const latestLogs = await logsOrm.em
-      .fork()
-      .find(
-        AuditLog,
-        { endpoint: '/users/bulk' },
-        { orderBy: { createdAt: 'desc' }, limit: 1 },
-      );
-    expect(latestLogs[0]?.data).toMatchObject({
+    const latestLogsRes = await logsPool.query<{ data: unknown }>(
+      'SELECT "data" FROM "audit_logs" WHERE "endpoint" = $1 ORDER BY "created_at" DESC LIMIT 1',
+      ['/users/bulk'],
+    );
+    expect(latestLogsRes.rows[0]?.data).toMatchObject({
       data: { password: '[REDACTED]' },
     });
 

@@ -1,7 +1,8 @@
 import type { Type } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
-import { validateSync, type ValidationError } from 'class-validator';
-import type { BaseEntity } from '@/common/entity/base.entity';
+import { validateSync } from 'class-validator';
+import type { BaseRecord } from '@/common/entity/base.entity';
+import { flattenErrors, readProp, stripUndefined } from '@/common/utils';
 import {
   cellToText,
   type RawSheetRow,
@@ -12,20 +13,42 @@ import type {
   ImportRow,
   ImportSummary,
   RowIssue,
-} from './exchange.types';
+} from './service';
 
 const TRUE_TOKENS = new Set(['true', '1', 'x', 'yes', 'có', 'co']);
 const FALSE_TOKENS = new Set(['false', '0', '', 'no', 'không', 'khong']);
 
-function readProp(target: object, key: string): unknown {
-  return (target as Record<string, unknown>)[key];
+export function rowKeySig(
+  record: object,
+  keyCols: readonly ResolvedColumn[],
+): string {
+  if (keyCols.length === 1) {
+    return cellToText(readProp(record, keyCols[0]!.field));
+  }
+  return JSON.stringify(
+    keyCols.map((c) => cellToText(readProp(record, c.field))),
+  );
 }
 
-function stripUndefined(target: object): void {
-  const rec = target as Record<string, unknown>;
-  for (const key of Object.keys(rec)) {
-    if (rec[key] === undefined) delete rec[key];
+export function formatKeyDisplay(
+  record: object,
+  keyCols: readonly ResolvedColumn[],
+): { label: string; value: string; primaryField: string } {
+  const first = keyCols[0];
+  if (keyCols.length === 1 && first) {
+    return {
+      label: first.label,
+      value: cellToText(readProp(record, first.field)),
+      primaryField: first.field,
+    };
   }
+  return {
+    label: keyCols.map((c) => c.label).join(' + '),
+    value: keyCols
+      .map((c) => cellToText(readProp(record, c.field)))
+      .join(' / '),
+    primaryField: first?.field ?? 'id',
+  };
 }
 
 function parseStrictDate(raw: unknown): Date | null {
@@ -48,22 +71,6 @@ function parseStrictDate(raw: unknown): Date | null {
   }
   const iso = new Date(text);
   return Number.isNaN(iso.getTime()) ? null : iso;
-}
-
-function flattenDtoErrors(errors: ValidationError[], prefix = ''): RowIssue[] {
-  const out: RowIssue[] = [];
-  for (const err of errors) {
-    const field = prefix ? `${prefix}.${err.property}` : err.property;
-    if (err.constraints) {
-      for (const [code, message] of Object.entries(err.constraints)) {
-        out.push({ field, code, message });
-      }
-    }
-    if (err.children?.length) {
-      out.push(...flattenDtoErrors(err.children, field));
-    }
-  }
-  return out;
 }
 
 function normalizeCellValue(
@@ -134,9 +141,7 @@ function normalizeCellValue(
   }
 }
 
-function buildEnumLookups(
-  cols: ResolvedColumn[],
-): Map<string, Map<string, string>> {
+function enumLookups(cols: ResolvedColumn[]): Map<string, Map<string, string>> {
   const lookups = new Map<string, Map<string, string>>();
   for (const col of cols) {
     if (col.type !== 'enum' || !col.enumLabels) continue;
@@ -182,18 +187,18 @@ function normalizeRowCells(
   return { normalized, errors };
 }
 
-export function validateAndDedupeRows<C extends object>(
+export function validateRows<C extends object>(
   rawRows: RawSheetRow[],
   cols: ResolvedColumn[],
   keyCols: ResolvedColumn[],
   CreateDto?: Type<C>,
 ): ImportRow<C>[] {
-  const enumLookups = buildEnumLookups(cols);
+  const lookups = enumLookups(cols);
   const seenKeys = new Map<string, number>();
   const rows: ImportRow<C>[] = [];
 
   for (const { rowNumber, raw } of rawRows) {
-    const { normalized, errors } = normalizeRowCells(raw, cols, enumLookups);
+    const { normalized, errors } = normalizeRowCells(raw, cols, lookups);
 
     let dtoInstance = normalized as C;
     if (!errors.length && CreateDto) {
@@ -201,7 +206,7 @@ export function validateAndDedupeRows<C extends object>(
       const dtoErrors = validateSync(dtoInstance as object, {
         whitelist: true,
       });
-      if (dtoErrors.length) errors.push(...flattenDtoErrors(dtoErrors));
+      if (dtoErrors.length) errors.push(...flattenErrors(dtoErrors));
       stripUndefined(dtoInstance);
     }
 
@@ -211,9 +216,7 @@ export function validateAndDedupeRows<C extends object>(
     }
 
     if (keyCols.length) {
-      const compositeKey = keyCols
-        .map((k) => cellToText(normalized[k.field]))
-        .join('||');
+      const compositeKey = rowKeySig(normalized, keyCols);
       const firstRow = seenKeys.get(compositeKey);
       if (firstRow !== undefined) {
         rows.push({
@@ -239,26 +242,30 @@ export function validateAndDedupeRows<C extends object>(
   return rows;
 }
 
-export function reconcileConflicts<E extends BaseEntity, C extends object>(
+export function reconcileConflicts<E extends BaseRecord, C extends object>(
   rows: ImportRow<C>[],
   existing: ReadonlyMap<string, E>,
-  singleKey: ResolvedColumn,
+  keySpec: ResolvedColumn | readonly ResolvedColumn[],
   onConflict: ImportConflictStrategy,
 ): ImportRow<C>[] {
-  const keyField = singleKey.field;
+  const keyCols = Array.isArray(keySpec) ? keySpec : [keySpec];
+  if (!keyCols.length) return rows;
+
   return rows.map((row): ImportRow<C> => {
     if (row.status !== 'VALID') return row;
-    const keyVal = cellToText(readProp(row.data, keyField));
-    const matched = existing.get(keyVal);
+    const keySig = rowKeySig(row.data, keyCols);
+    const matched = existing.get(keySig);
     if (!matched) return row;
 
     if (onConflict === 'upsert') {
+      const matchedId =
+        typeof matched.id === 'string' && matched.id ? matched.id : keySig;
       return {
         rowNumber: row.rowNumber,
         status: 'EXISTS_WILL_UPDATE',
         raw: row.raw,
         data: row.data,
-        existingId: matched.id,
+        existingId: matchedId,
       };
     }
     if (onConflict === 'skip') {
@@ -269,15 +276,16 @@ export function reconcileConflicts<E extends BaseEntity, C extends object>(
         data: row.data,
       };
     }
+    const display = formatKeyDisplay(row.data, keyCols);
     return {
       rowNumber: row.rowNumber,
       status: 'INVALID',
       raw: row.raw,
       errors: [
         {
-          field: keyField,
+          field: display.primaryField,
           code: 'ALREADY_EXISTS',
-          message: `${singleKey.label} "${keyVal}" đã tồn tại trong hệ thống`,
+          message: `${display.label} "${display.value}" đã tồn tại trong hệ thống`,
         },
       ],
     };

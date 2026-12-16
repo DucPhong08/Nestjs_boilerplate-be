@@ -1,4 +1,26 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 export type AppMode = 'development' | 'production' | 'test';
+
+let envBootstrapped = false;
+
+/**
+ * Nạp sớm tệp .env một lần duy nhất trước khi các decorator @Module đọc process.env,
+ * bỏ qua trên môi trường test để không làm bẩn biến môi trường cô lập của Jest.
+ */
+export function ensureEnvLoaded(
+  envPath = resolve(process.cwd(), '.env'),
+): void {
+  if (envBootstrapped) return;
+  envBootstrapped = true;
+  if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
+  if (typeof process.loadEnvFile === 'function' && existsSync(envPath)) {
+    process.loadEnvFile(envPath);
+  }
+}
+
+ensureEnvLoaded();
 
 const WEAK_SECRETS = new Set([
   'dev-access-secret',
@@ -9,6 +31,8 @@ const WEAK_SECRETS = new Set([
 
 export const str = (key: string): string | undefined =>
   process.env[key]?.trim() || undefined;
+
+export const hasRedisConfigured = (): boolean => Boolean(str('REDIS_HOST'));
 
 export const num = (key: string): number | undefined => {
   const value = str(key);

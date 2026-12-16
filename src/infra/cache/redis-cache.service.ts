@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import {
+  Global,
   Injectable,
   Logger,
+  Module,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -9,6 +12,15 @@ import type { RedisClientType } from 'redis';
 import type { CacheConfig } from '@/config/configuration';
 
 const SCAN_BATCH = 500;
+const UNLOCK_LUA =
+  'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end';
+
+export interface LockOptions {
+  /** Khi Redis đã cấu hình nhưng mất kết nối: true = từ chối lock (fail-closed), false = fallback cho qua. */
+  failClosed?: boolean;
+  /** Token chủ sở hữu tùy chỉnh để kết hợp với unlock(key, token). */
+  token?: string;
+}
 
 @Injectable()
 export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
@@ -23,6 +35,10 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
 
   private get ready(): RedisClientType | null {
     return this.client?.isReady ? this.client : null;
+  }
+
+  private get isRedisConfigured(): boolean {
+    return Boolean(this.cfg.redis?.host);
   }
 
   private fullKey(key: string): string {
@@ -89,7 +105,7 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
   }
 
   async ping(): Promise<'up' | 'disabled' | 'down'> {
-    if (!this.cfg.redis?.host) return 'disabled';
+    if (!this.isRedisConfigured) return 'disabled';
     const pong = await this.run((client) => client.ping(), '');
     return pong === 'PONG' ? 'up' : 'down';
   }
@@ -107,11 +123,6 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     }, undefined);
   }
 
-  /**
-   * Đọc cache kèm cơ chế chống Cache Stampede (single-flight):
-   * - Nếu có sẵn trong Redis -> trả ngay.
-   * - Nếu nhiều request cùng miss một key đồng thời -> chỉ chạy `loader()` đúng 1 lần.
-   */
   async remember<T>(
     key: string,
     loader: () => Promise<T>,
@@ -164,14 +175,49 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     return this.delByPattern('*');
   }
 
-  tryLock(key: string, ttlSec: number): Promise<boolean> {
+  async acquireLock(
+    key: string,
+    ttlSec: number,
+    opts?: LockOptions,
+  ): Promise<string | null> {
+    const token = opts?.token ?? randomUUID();
+    const failClosed = opts?.failClosed ?? Boolean(this.cfg.failClosed);
+    const offlineVal = this.isRedisConfigured && failClosed ? null : token;
+
     return this.run(async (client) => {
-      const res = await client.set(this.fullKey(`lock:${key}`), '1', {
+      const res = await client.set(this.fullKey(`lock:${key}`), token, {
         NX: true,
         EX: ttlSec,
       });
-      return res === 'OK';
-    }, true);
+      return res === 'OK' ? token : null;
+    }, offlineVal);
+  }
+
+  async tryLock(
+    key: string,
+    ttlSec: number,
+    opts?: LockOptions,
+  ): Promise<boolean> {
+    return (await this.acquireLock(key, ttlSec, opts)) !== null;
+  }
+
+  unlock(key: string, token: string): Promise<boolean> {
+    if (!token) return Promise.resolve(false);
+    const lockKey = this.fullKey(`lock:${key}`);
+    const fallback = !this.isRedisConfigured;
+    return this.run(async (client) => {
+      if (typeof client.eval === 'function') {
+        const deleted = await client.eval(UNLOCK_LUA, {
+          keys: [lockKey],
+          arguments: [token],
+        });
+        return Number(deleted) > 0;
+      }
+      const current = await client.get(lockKey);
+      if (current !== token) return false;
+      const count = await client.unlink(lockKey);
+      return Number(count) > 0;
+    }, fallback);
   }
 
   has(key: string): Promise<boolean> {
@@ -181,3 +227,10 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     );
   }
 }
+
+@Global()
+@Module({
+  providers: [RedisCacheService],
+  exports: [RedisCacheService],
+})
+export class CacheModule {}

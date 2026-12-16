@@ -5,13 +5,26 @@ import type { AddressInfo } from 'net';
 import autocannon from 'autocannon';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard } from '@nestjs/throttler';
-import type { MikroORM } from '@mikro-orm/core';
 import * as bcrypt from 'bcrypt';
 import { AppModule } from '@/app.module';
-import { Role } from '@/common/constants/role.constant';
-import { DB_ORMS } from '@/database/database.constants';
-import { User } from '@/modules/users/entities/user.entity';
-import { SettingKey } from '@/modules/settings/constants/setting-key.constant';
+import { Role } from '@/common/constants';
+import {
+  PG_POOL_LOGS,
+  PG_POOL_MAIN,
+  type PgPool,
+} from '@/infra/repositories/postgres/postgres.module';
+import {
+  type BaseRepository,
+  repoToken,
+} from '@/infra/repositories/common/repository';
+import { AuditLog } from '@/modules/audit-logs/entities/audit-log.entity';
+import { SettingKey } from '@/modules/settings/dto/setting.dto';
+import { UserRepository } from '@/modules/users/repositories/user.repository';
+import {
+  attachQuerySpy,
+  resetLogsSchema,
+  resetMainSchema,
+} from './e2e/e2e-db.helpers';
 
 interface AuthLoginData {
   accessToken: string;
@@ -36,25 +49,6 @@ interface BenchRow {
   mainTxPerReq: number;
   logsSqlPerReq: number;
   logsTxPerReq: number;
-}
-
-interface KnexQueryEvent {
-  sql: string;
-}
-
-interface KnexConnectionAccessor {
-  getKnex(): {
-    on(event: 'query', listener: (ev: KnexQueryEvent) => void): void;
-    batchInsert(
-      tableName: string,
-      rows: Record<string, unknown>[],
-      chunkSize?: number,
-    ): Promise<unknown>;
-    raw(
-      sql: string,
-      bindings?: readonly unknown[],
-    ): Promise<{ rows: Record<string, string>[] }>;
-  };
 }
 
 function percentile(sortedAsc: number[], p: number): number {
@@ -147,15 +141,10 @@ async function main(): Promise<void> {
 
   const app = moduleFixture.createNestApplication({ logger: false });
 
-  const orms = app.get<MikroORM[]>(DB_ORMS);
-  const [mainOrm, logsOrm] = orms;
-  if (!mainOrm || !logsOrm) {
-    throw new Error('Dual DB contexts (main, logs) must be initialized');
-  }
-  await mainOrm.schema.dropSchema();
-  await logsOrm.schema.dropSchema();
-  await mainOrm.schema.updateSchema();
-  await logsOrm.schema.updateSchema();
+  const mainPool = app.get<PgPool>(PG_POOL_MAIN);
+  const logsPool = app.get<PgPool>(PG_POOL_LOGS);
+  await resetMainSchema(mainPool);
+  await resetLogsSchema(logsPool);
 
   await app.init();
   await app.listen(0, '127.0.0.1');
@@ -164,14 +153,8 @@ async function main(): Promise<void> {
   const addr = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-  // Ranh giới ORM: truy cập Knex bên dưới AbstractSqlConnection của main context
-  const mainKnex = (
-    mainOrm.em.getConnection() as unknown as KnexConnectionAccessor
-  ).getKnex();
-  // Ranh giới ORM: truy cập Knex bên dưới AbstractSqlConnection của logs context
-  const logsKnex = (
-    logsOrm.em.getConnection() as unknown as KnexConnectionAccessor
-  ).getKnex();
+  const userRepo = app.get(UserRepository);
+  const auditRepo = app.get<BaseRepository<AuditLog>>(repoToken(AuditLog));
 
   // 1. Seed 10,000 users + 100,000 audit_logs vào DB test local
   console.log('Seeding 10,000 users and 100,000 audit_logs...');
@@ -187,19 +170,19 @@ async function main(): Promise<void> {
     userRows.push({
       id,
       email: `seed.user.${String(i).padStart(5, '0')}@bench.local`,
-      first_name: i % 5 === 0 ? 'Nguyen' : `First${i % 100}`,
-      last_name: `Last${i % 200}`,
+      firstName: i % 5 === 0 ? 'Nguyen' : `First${i % 100}`,
+      lastName: `Last${i % 200}`,
       password: passwordHash,
       role: i % 20 === 0 ? Role.ADMIN : Role.USER,
       provider: 'local',
-      is_active: true,
-      failed_login_attempts: 0,
-      created_at: new Date(now.getTime() - i * 1000),
-      updated_at: now,
-      deleted_at: i % 50 === 49 ? now : null,
+      isActive: true,
+      failedLoginAttempts: 0,
+      createdAt: new Date(now.getTime() - i * 1000),
+      updatedAt: now,
+      deletedAt: i % 50 === 49 ? now : null,
     });
   }
-  await mainKnex.batchInsert('users', userRows, 1000);
+  await userRepo.insertMany(userRows, { chunkSize: 1000 });
 
   const actions = ['CREATE', 'UPDATE', 'DELETE', 'LOGIN_SUCCESS', 'LOGOUT'];
   let sampleAuditId = '';
@@ -213,21 +196,21 @@ async function main(): Promise<void> {
       batch.push({
         id,
         action: actions[idx % actions.length],
-        entity_type: idx % 2 === 0 ? 'user' : 'setting',
-        entity_id: sampleUserId,
-        u_id: `uid-${idx % 500}`,
-        u_email: `seed.user.${String(idx % 10_000).padStart(5, '0')}@bench.local`,
-        ip_address: '127.0.0.1',
-        user_agent: 'autocannon-p0',
+        entityType: idx % 2 === 0 ? 'user' : 'setting',
+        entityId: sampleUserId,
+        uId: `uid-${idx % 500}`,
+        uEmail: `seed.user.${String(idx % 10_000).padStart(5, '0')}@bench.local`,
+        ipAddress: '127.0.0.1',
+        userAgent: 'autocannon-p0',
         endpoint: '/users',
         method: 'POST',
-        request_type: 'http',
+        requestType: 'http',
         description: `Seeded audit row ${idx}`,
-        created_at: new Date(now.getTime() - idx * 500),
-        updated_at: now,
+        createdAt: new Date(now.getTime() - idx * 500),
+        updatedAt: now,
       });
     }
-    await logsKnex.batchInsert('audit_logs', batch, 1000);
+    await auditRepo.insertMany(batch, { chunkSize: 1000 });
   }
   console.log(`Seed completed in ${Date.now() - seedStart}ms.`);
 
@@ -243,13 +226,10 @@ async function main(): Promise<void> {
     }),
   });
   const regAdminJson = (await regAdminRes.json()) as ApiEnvelope<AuthLoginData>;
-  await mainOrm.em
-    .fork()
-    .nativeUpdate(
-      User,
-      { id: regAdminJson.data.user.id },
-      { role: Role.ADMIN },
-    );
+  await mainPool.query('UPDATE "users" SET "role" = $1 WHERE "id" = $2', [
+    Role.ADMIN,
+    regAdminJson.data.user.id,
+  ]);
 
   const loginAdminRes = await fetch(`${baseUrl}/auth/login`, {
     method: 'POST',
@@ -297,18 +277,18 @@ async function main(): Promise<void> {
     },
   );
 
-  // 3. Gắn bộ đếm SQL trên Knex để đo số query/request thực tế
+  // 3. Gắn bộ đếm SQL trên PgPool để đo số query/request thực tế
   let mainSql = 0;
   let mainTx = 0;
   let logsSql = 0;
   let logsTx = 0;
 
-  mainKnex.on('query', (ev: KnexQueryEvent) => {
-    if (isTxCommand(ev.sql)) mainTx += 1;
+  attachQuerySpy(mainPool, (sql) => {
+    if (isTxCommand(sql)) mainTx += 1;
     else mainSql += 1;
   });
-  logsKnex.on('query', (ev: KnexQueryEvent) => {
-    if (isTxCommand(ev.sql)) logsTx += 1;
+  attachQuerySpy(logsPool, (sql) => {
+    if (isTxCommand(sql)) logsTx += 1;
     else logsSql += 1;
   });
 
@@ -465,18 +445,18 @@ async function main(): Promise<void> {
   }
 
   // 4. Chạy EXPLAIN (ANALYZE, BUFFERS) trên tập dữ liệu 10k users & 100k audit_logs hiện tại
-  const explainUsersPage = await mainKnex.raw(
-    'EXPLAIN (ANALYZE, BUFFERS) SELECT "u0".* FROM "users" AS "u0" WHERE "u0"."role" = ? AND "u0"."deleted_at" IS NULL ORDER BY "u0"."created_at" DESC LIMIT 20 OFFSET 0',
+  const explainUsersPage = await mainPool.query<Record<string, string>>(
+    'EXPLAIN (ANALYZE, BUFFERS) SELECT "u0".* FROM "users" AS "u0" WHERE "u0"."role" = $1 AND "u0"."deleted_at" IS NULL ORDER BY "u0"."created_at" DESC LIMIT 20 OFFSET 0',
     ['admin'],
   );
-  const explainUsersCount = await mainKnex.raw(
-    'EXPLAIN (ANALYZE, BUFFERS) SELECT count(*) AS "count" FROM "users" AS "u0" WHERE "u0"."role" = ? AND "u0"."deleted_at" IS NULL',
+  const explainUsersCount = await mainPool.query<Record<string, string>>(
+    'EXPLAIN (ANALYZE, BUFFERS) SELECT count(*) AS "count" FROM "users" AS "u0" WHERE "u0"."role" = $1 AND "u0"."deleted_at" IS NULL',
     ['admin'],
   );
-  const explainAuditPage = await logsKnex.raw(
+  const explainAuditPage = await logsPool.query<Record<string, string>>(
     'EXPLAIN (ANALYZE, BUFFERS) SELECT "a0".* FROM "audit_logs" AS "a0" ORDER BY "a0"."created_at" DESC LIMIT 20 OFFSET 0',
   );
-  const explainAuditCount = await logsKnex.raw(
+  const explainAuditCount = await logsPool.query<Record<string, string>>(
     'EXPLAIN (ANALYZE, BUFFERS) SELECT count(*) AS "count" FROM "audit_logs" AS "a0"',
   );
 
@@ -498,11 +478,6 @@ async function main(): Promise<void> {
   console.log(explainAuditCount.rows.map((r) => r['QUERY PLAN']).join('\n'));
 
   await app.close();
-  for (const orm of orms) {
-    if (await orm.isConnected()) {
-      await orm.close(true);
-    }
-  }
 }
 
 main().catch((err) => {

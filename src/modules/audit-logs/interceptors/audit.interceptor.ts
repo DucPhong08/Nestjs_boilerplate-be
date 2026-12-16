@@ -8,21 +8,37 @@ import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import type { Observable } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
-import { getRequestId } from '@/common/context/request-trace';
-import { redactSensitive } from '@/common/utils/redact';
 import {
   AUDIT_LOG_KEY,
   AUDIT_LOG_METADATA,
   type AuditLogProps,
-  type LogActionData,
-} from '../constants/audit-log.constant';
+} from '@/common/constants';
+import { getRequestId, redactSensitive } from '@/common/utils';
+import type { LogActionData } from '../dto/audit-log.dto';
 import { AuditLogQueueService } from '../services/audit-log-queue.service';
 
 type AuditedRequest = Request & {
   [AUDIT_LOG_METADATA]?: Partial<LogActionData>;
 };
 
-function buildInitialAuditLog(
+export function toAuditError(err: unknown): unknown {
+  if (!(err instanceof Error)) return redactSensitive(err);
+  const ext = err as Error & {
+    code?: unknown;
+    status?: unknown;
+    details?: unknown;
+  };
+  return {
+    name: err.name,
+    message: err.message,
+    ...(typeof ext.code === 'string' && { code: ext.code }),
+    ...(typeof ext.status === 'number' && { status: ext.status }),
+    ...(ext.details !== undefined && { details: redactSensitive(ext.details) }),
+    ...(err.stack && { stack: err.stack }),
+  };
+}
+
+function initialAuditLog(
   context: ExecutionContext,
   kind: 'http' | 'rpc',
   props: AuditLogProps,
@@ -59,10 +75,6 @@ function buildInitialAuditLog(
   const paramId =
     typeof req.params?.id === 'string' ? req.params.id : undefined;
   const bodyId = typeof body?.id === 'string' ? body.id : undefined;
-  const forwarded = req.headers['x-forwarded-for']
-    ?.toString()
-    .split(',')[0]
-    ?.trim();
 
   return {
     ...base,
@@ -77,8 +89,8 @@ function buildInitialAuditLog(
     uId: props.uId || req.user?.id || 'unknown',
     uEmail: props.uEmail || req.user?.email,
     requestType: 'http',
-    ipAddress: forwarded || req.socket?.remoteAddress || req.ip || 'unknown',
-    userAgent: req.headers['user-agent'] || '',
+    ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+    userAgent: req.headers?.['user-agent'] || '',
     endpoint: req.originalUrl || req.url,
     method: req.method,
     data: redactSensitive(req.body),
@@ -107,7 +119,7 @@ export class AuditInterceptor implements NestInterceptor {
     const kind = context.getType<'http' | 'rpc'>();
     if (kind !== 'http' && kind !== 'rpc') return next.handle();
 
-    const log = buildInitialAuditLog(context, kind, props);
+    const log = initialAuditLog(context, kind, props);
     if (props.logResponse === false) {
       this.auditQueue.dispatch(log);
       return next.handle();
@@ -115,42 +127,42 @@ export class AuditInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       map((data: unknown) => {
-        const inlineMeta =
-          data && typeof data === 'object' && AUDIT_LOG_METADATA in data
-            ? (data as Record<string, Partial<LogActionData>>)[
+        const hasInlineMeta = Boolean(
+          data && typeof data === 'object' && AUDIT_LOG_METADATA in data,
+        );
+        const inlineMeta = hasInlineMeta
+          ? (data as Record<string, Partial<LogActionData>>)[AUDIT_LOG_METADATA]
+          : kind === 'http'
+            ? context.switchToHttp().getRequest<AuditedRequest>()?.[
                 AUDIT_LOG_METADATA
               ]
-            : kind === 'http'
-              ? context.switchToHttp().getRequest<AuditedRequest>()?.[
-                  AUDIT_LOG_METADATA
-                ]
-              : undefined;
+            : undefined;
 
         if (inlineMeta) {
           Object.assign(log, inlineMeta, {
             metadata: { ...log.metadata, ...inlineMeta.metadata },
           });
         }
-        if (props.logResponse) log.response = data;
-        this.auditQueue.dispatch(log);
 
-        if (
-          !data ||
-          typeof data !== 'object' ||
-          !(AUDIT_LOG_METADATA in data)
-        ) {
-          return data;
+        let cleanData: unknown = data;
+        if (hasInlineMeta) {
+          const { [AUDIT_LOG_METADATA]: _ignored, ...clean } = data as Record<
+            string | symbol,
+            unknown
+          >;
+          void _ignored;
+          cleanData = clean;
         }
-        const { [AUDIT_LOG_METADATA]: _ignored, ...clean } = data as Record<
-          string,
-          unknown
-        >;
-        void _ignored;
-        return clean;
+
+        if (props.logResponse) {
+          log.response = redactSensitive(cleanData);
+        }
+        this.auditQueue.dispatch(log);
+        return cleanData;
       }),
       catchError((err: unknown) => {
         if (props.logError) {
-          log.error = err;
+          log.error = toAuditError(err);
           this.auditQueue.dispatch(log);
         }
         throw err;

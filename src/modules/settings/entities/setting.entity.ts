@@ -1,11 +1,11 @@
-import { Entity, Property } from '@mikro-orm/core';
 import { BaseEntity } from '@/common/entity/base.entity';
+import { EntityMeta, Field } from '@/infra/dto/field.decorator';
 
-@Entity({ tableName: 'settings' })
+@EntityMeta({ table: 'settings', softDelete: true })
 export class Setting extends BaseEntity {
-  @Property({ unique: true })
+  @Field({ unique: true })
   key!: string;
 
-  @Property({ type: 'json' })
+  @Field({ type: 'json' })
   value!: Record<string, unknown>;
 }

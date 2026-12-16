@@ -2,21 +2,17 @@ import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
-import { Authorize } from '@/common/decorators/authorize.decorator';
-import { Public } from '@/common/decorators/public.decorator';
-import { ReqUser } from '@/common/decorators/request-user.decorator';
-import { Role } from '@/common/constants/role.constant';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
+import { Authorize, Public, ReqUser } from '@/common/decorators';
+import { Role } from '@/common/constants';
+import type { AuthUser } from '@/common/interfaces/auth-user';
 import type {
   AuthResult,
-  AuthUserProfile,
   OAuthProfile,
   RequestMeta,
   TokenPair,
+  UserProfile,
 } from '../auth.types';
-import { LoginDto } from '../dto/login.dto';
-import { RefreshTokenDto } from '../dto/refresh-token.dto';
-import { RegisterDto } from '../dto/register.dto';
+import { LoginDto, RefreshTokenDto, RegisterDto } from '../dto/auth.dto';
 import { AuthService } from '../services/auth.service';
 import { OAuthGuard } from '../strategies/oauth.strategy';
 
@@ -60,7 +56,7 @@ export class AuthController {
   @Post('logout')
   @Authorize(Role.USER, Role.ADMIN)
   logout(
-    @ReqUser() user: IAuthUser,
+    @ReqUser() user: AuthUser,
     @Req() req: Request,
   ): Promise<{ success: boolean }> {
     return this.authService.logout(user.sessionId, user.id, metaOf(req));
@@ -69,7 +65,7 @@ export class AuthController {
   @Post('logout-all')
   @Authorize(Role.USER, Role.ADMIN)
   logoutAll(
-    @ReqUser() user: IAuthUser,
+    @ReqUser() user: AuthUser,
     @Req() req: Request,
   ): Promise<{ success: boolean; revokedCount: number }> {
     return this.authService.logoutAll(user.id, undefined, metaOf(req));
@@ -77,7 +73,7 @@ export class AuthController {
 
   @Get('me')
   @Authorize(Role.USER, Role.ADMIN)
-  me(@ReqUser('id') userId: string): Promise<AuthUserProfile> {
+  me(@ReqUser('id') userId: string): Promise<UserProfile> {
     return this.authService.me(userId);
   }
 
@@ -89,7 +85,7 @@ export class AuthController {
   @Public()
   @Get('google/callback')
   @UseGuards(GoogleGuard)
-  googleAuthCallback(
+  googleCallback(
     @Req() req: Omit<Request, 'user'> & { user: OAuthProfile },
   ): Promise<AuthResult> {
     return this.authService.loginOAuth(req.user, metaOf(req));
@@ -103,7 +99,7 @@ export class AuthController {
   @Public()
   @Get('facebook/callback')
   @UseGuards(FacebookGuard)
-  facebookAuthCallback(
+  facebookCallback(
     @Req() req: Omit<Request, 'user'> & { user: OAuthProfile },
   ): Promise<AuthResult> {
     return this.authService.loginOAuth(req.user, metaOf(req));

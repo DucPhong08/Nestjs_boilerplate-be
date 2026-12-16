@@ -1,61 +1,41 @@
-import {
-  BeforeCreate,
-  BeforeUpdate,
-  Collection,
-  Entity,
-  Enum,
-  OneToMany,
-  Property,
-  type Opt,
-} from '@mikro-orm/core';
-import { Exclude } from 'class-transformer';
 import { BaseEntity } from '@/common/entity/base.entity';
-import { Role } from '@/common/constants/role.constant';
+import { Role } from '@/common/constants';
+import { EntityMeta, Field } from '@/infra/dto/field.decorator';
 import { AuthProvider } from '@/modules/auth/auth.types';
-import type { SessionEntity } from '@/modules/auth/entities/session.entity';
 
-@Entity({ tableName: 'users' })
+@EntityMeta({ table: 'users', softDelete: true })
 export class User extends BaseEntity {
-  @Property({ unique: true, length: 150 })
+  @Field({ type: 'email', length: 150, unique: true })
   email!: string;
 
-  @Property({ length: 150 })
+  @Field({ length: 150 })
   firstName!: string;
 
-  @Property({ length: 150 })
+  @Field({ length: 150 })
   lastName!: string;
 
-  @Exclude({ toPlainOnly: true })
-  @Property({ nullable: true, hidden: true })
+  @Field({ nullable: true, hidden: true })
   password?: string;
 
-  @Property({ nullable: true, length: 500 })
+  @Field({ nullable: true, length: 500 })
   avatar?: string;
 
-  @Enum({ items: () => Role, default: Role.USER })
-  role: Opt<Role> = Role.USER;
+  @Field({ type: 'enum', items: () => Role, default: Role.USER })
+  role: Role = Role.USER;
 
-  @Enum({ items: () => AuthProvider, default: AuthProvider.LOCAL })
-  provider: Opt<AuthProvider> = AuthProvider.LOCAL;
+  @Field({
+    type: 'enum',
+    items: () => AuthProvider,
+    default: AuthProvider.LOCAL,
+  })
+  provider: AuthProvider = AuthProvider.LOCAL;
 
-  @Property({ default: true })
-  isActive: Opt<boolean> = true;
+  @Field({ type: 'boolean', default: true })
+  isActive = true;
 
-  @Property({ default: 0 })
-  failedLoginAttempts: Opt<number> = 0;
+  @Field({ type: 'integer', default: 0 })
+  failedLoginAttempts = 0;
 
-  @Property({ type: 'timestamptz', nullable: true, default: null })
-  lockedUntil?: Opt<Date> | null = null;
-
-  @Exclude()
-  @OneToMany('SessionEntity', (session: SessionEntity) => session.user)
-  sessions = new Collection<SessionEntity>(this);
-
-  @BeforeCreate()
-  @BeforeUpdate()
-  normalizeEmail(): void {
-    if (this.email) {
-      this.email = this.email.trim().toLowerCase();
-    }
-  }
+  @Field({ type: 'timestamptz', nullable: true, default: null })
+  lockedUntil?: Date | null = null;
 }

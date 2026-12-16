@@ -1,8 +1,6 @@
 import { Controller, Injectable } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { MikroOrmModule } from '@mikro-orm/nestjs';
-import { Entity, MikroORM, Property, type Opt } from '@mikro-orm/core';
 import {
   IsBoolean,
   IsDate,
@@ -17,44 +15,52 @@ import * as exceljs from 'exceljs';
 import type { AddressInfo } from 'net';
 import { AppModule } from '@/app.module';
 import { BaseEntity } from '@/common/entity/base.entity';
-import { Role } from '@/common/constants/role.constant';
-import { DB_CONTEXTS, DB_ORMS } from '@/database/database.constants';
-import { ENTITY_REGISTRY } from '@/database/entity-registry';
+import { Role } from '@/common/constants';
 import { BaseController } from '@/infra/controllers/base.controller';
-import { ExcelColumn } from '@/infra/dto/excel-column.decorator';
+import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
+import {
+  InjectPgPool,
+  PG_POOL_LOGS,
+  PG_POOL_MAIN,
+  type PgPool,
+} from '@/infra/repositories/postgres/postgres.module';
+import { ExcelColumn, EntityMeta, Field } from '@/infra/dto/field.decorator';
 import type {
   ImportCommitResult,
   ImportValidationResult,
-} from '@/infra/exchange/exchange.types';
-import type { BaseRepository } from '@/infra/repositories/common/base-repository.interface';
+} from '@/infra/exchange/service';
 import {
-  InjectRepo,
-  provideRepo,
+  DB_CONTEXTS,
+  IMPORT_CHUNK_SIZE,
 } from '@/infra/repositories/common/repository';
 import { BaseService } from '@/infra/services/base.service';
-import { User } from '@/modules/users/entities/user.entity';
+import {
+  attachQuerySpy,
+  resetLogsSchema,
+  resetMainSchema,
+} from './e2e-db.helpers';
 
-@Entity({ tableName: 'p5_staff_records' })
+@EntityMeta({ table: 'p5_staff_records', softDelete: true })
 class StaffRecord extends BaseEntity {
-  @Property({ unique: true, length: 150 })
+  @Field({ type: 'email', length: 150 })
   email!: string;
 
-  @Property({ length: 150 })
+  @Field({ length: 150 })
   fullName!: string;
 
-  @Property({ default: 'staff' })
-  tier: Opt<'vip' | 'staff'> = 'staff';
+  @Field({ default: 'staff' })
+  tier: 'vip' | 'staff' = 'staff';
 
-  @Property({ default: 0 })
-  quota: Opt<number> = 0;
+  @Field({ type: 'number', default: 0 })
+  quota = 0;
 
-  @Property({ default: true })
-  active: Opt<boolean> = true;
+  @Field({ type: 'boolean', default: true })
+  active = true;
 
-  @Property({ type: 'timestamptz', nullable: true })
+  @Field({ type: 'timestamptz', nullable: true })
   joinedAt?: Date;
 
-  @Property({ nullable: true, hidden: true })
+  @Field({ nullable: true, hidden: true })
   pinCode?: string;
 }
 
@@ -105,12 +111,19 @@ class CreateStaffDto {
 let simulateMidCommitCrash = false;
 
 @Injectable()
+class StaffRepository extends RawRepository<StaffRecord> {
+  constructor(@InjectPgPool(DB_CONTEXTS.MAIN) pool: PgPool) {
+    super(pool, StaffRecord);
+  }
+}
+
+@Injectable()
 class StaffService extends BaseService<
   StaffRecord,
   CreateStaffDto,
   CreateStaffDto
 > {
-  constructor(@InjectRepo(StaffRecord) repo: BaseRepository<StaffRecord>) {
+  constructor(repo: StaffRepository) {
     super(repo);
   }
 }
@@ -183,10 +196,8 @@ async function makeExcelBuffer(
 describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-Row Perf Suite', () => {
   let app: NestExpressApplication;
   let baseUrl = '';
-  let mainOrm!: MikroORM;
-  let logsOrm!: MikroORM;
+  let mainPool!: PgPool;
   let adminToken = '';
-  const seenWriteQueryUids = new Set<string>();
   let mainWriteSqlCount = 0;
 
   const uploadXlsx = async <T = unknown>(
@@ -255,59 +266,45 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
   };
 
   beforeAll(async () => {
-    if (!ENTITY_REGISTRY[DB_CONTEXTS.MAIN].includes(StaffRecord)) {
-      ENTITY_REGISTRY[DB_CONTEXTS.MAIN].push(StaffRecord);
-    }
-
     const mod = await Test.createTestingModule({
-      imports: [
-        AppModule,
-        MikroOrmModule.forFeature({
-          entities: [StaffRecord],
-          contextName: DB_CONTEXTS.MAIN,
-        }),
-      ],
+      imports: [AppModule],
       controllers: [StaffController],
-      providers: [provideRepo(StaffRecord), StaffService],
+      providers: [StaffRepository, StaffService],
     }).compile();
 
     app = mod.createNestApplication<NestExpressApplication>({ logger: false });
     app.useBodyParser('json', { limit: '5mb' });
-    const orms = app.get<MikroORM[]>(DB_ORMS);
-    const [firstOrm, secondOrm] = orms;
-    if (!firstOrm || !secondOrm) throw new Error('Missing DB contexts');
-    mainOrm = firstOrm;
-    logsOrm = secondOrm;
+    mainPool = app.get<PgPool>(PG_POOL_MAIN);
+    const logsPool = app.get<PgPool>(PG_POOL_LOGS);
 
-    await mainOrm.schema.dropSchema();
-    await logsOrm.schema.dropSchema();
-    await mainOrm.schema.updateSchema();
-    await logsOrm.schema.updateSchema();
+    await resetMainSchema(mainPool);
+    await resetLogsSchema(logsPool);
+    await mainPool.query(`
+      DROP TABLE IF EXISTS "p5_staff_records" CASCADE;
+      CREATE TABLE "p5_staff_records" (
+        "id" varchar(255) NOT NULL PRIMARY KEY,
+        "created_at" timestamptz NOT NULL,
+        "updated_at" timestamptz NOT NULL,
+        "deleted_at" timestamptz NULL DEFAULT NULL,
+        "email" varchar(150) NOT NULL UNIQUE,
+        "full_name" varchar(150) NOT NULL,
+        "tier" varchar(32) NOT NULL DEFAULT 'staff',
+        "quota" int NOT NULL DEFAULT 0,
+        "active" boolean NOT NULL DEFAULT true,
+        "joined_at" timestamptz NULL,
+        "pin_code" varchar(255) NULL
+      );
+    `);
 
     await app.init();
     await app.listen(0, '127.0.0.1');
 
-    interface KnexEmitter {
-      getKnex(): {
-        on(
-          event: 'query',
-          listener: (ev: { sql: string; __knexQueryUid?: string }) => void,
-        ): void;
-      };
-    }
-    // Ranh giới ORM: đếm câu lệnh INSERT/UPDATE thực tế từ Knex trên main DB (khử trùng lặp sự kiện trx bubble theo __knexQueryUid)
-    (mainOrm.em.getConnection() as unknown as KnexEmitter)
-      .getKnex()
-      .on('query', (ev) => {
-        const sql = ev.sql.trim().toLowerCase();
-        if (sql.startsWith('insert ') || sql.startsWith('update ')) {
-          if (ev.__knexQueryUid) {
-            if (seenWriteQueryUids.has(ev.__knexQueryUid)) return;
-            seenWriteQueryUids.add(ev.__knexQueryUid);
-          }
-          mainWriteSqlCount += 1;
-        }
-      });
+    attachQuerySpy(mainPool, (rawSql) => {
+      const sql = rawSql.trim().toLowerCase();
+      if (sql.startsWith('insert ') || sql.startsWith('update ')) {
+        mainWriteSqlCount += 1;
+      }
+    });
 
     const addr = app.getHttpServer().address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -326,20 +323,16 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
       accessToken: string;
       user: { id: string };
     }>;
-    await mainOrm.em
-      .fork()
-      .nativeUpdate(User, { id: regJson.data.user.id }, { role: Role.ADMIN });
+    await mainPool.query('UPDATE "users" SET "role" = $1 WHERE "id" = $2', [
+      Role.ADMIN,
+      regJson.data.user.id,
+    ]);
     adminToken = regJson.data.accessToken;
   }, 30000);
 
   afterAll(async () => {
     simulateMidCommitCrash = false;
     if (app) await app.close();
-    for (const orm of [mainOrm, logsOrm]) {
-      if (orm && (await orm.isConnected())) {
-        await orm.close(true);
-      }
-    }
   });
 
   it('1. Edge Cases File (§10): file rỗng, file hỏng, chỉ có header, sai cột bắt buộc, vượt 5.000 dòng -> toàn bộ trả 400 sạch sẽ', async () => {
@@ -488,11 +481,11 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
       uploadBuf,
     );
     expect(blockedCommit.status).toBe(422);
-    expect(
-      await mainOrm.em.fork().count(StaffRecord, {
-        email: 'fresh.vip@example.com',
-      }),
-    ).toBe(0);
+    const freshCountRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p5_staff_records" WHERE "email" = $1',
+      ['fresh.vip@example.com'],
+    );
+    expect(Number(freshCountRes.rows[0]?.cnt ?? 0)).toBe(0);
 
     // Tải file lỗi .xlsx, kiểm tra cột "Lỗi" và escapeFormula, sửa trực tiếp trên workbook lỗi rồi upload lại (GIỮ NGUYÊN cột "Lỗi"!)
     const errFile = await uploadXlsx('/p5-staff/import/errors.xlsx', uploadBuf);
@@ -528,12 +521,18 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
     });
 
     // Bản ghi xoá mềm trước đó đã được kích hoạt lại (deletedAt === null) và giữ nguyên id gốc!
-    const revived = await mainOrm.em
-      .fork()
-      .findOneOrFail(StaffRecord, { email: 'deleted.staff@example.com' });
+    const revivedRes = await mainPool.query<{
+      id: string;
+      deleted_at: Date | null;
+      full_name: string;
+    }>(
+      'SELECT "id", "deleted_at", "full_name" FROM "p5_staff_records" WHERE "email" = $1',
+      ['deleted.staff@example.com'],
+    );
+    const revived = revivedRes.rows[0]!;
     expect(revived.id).toBe(seed.body.data.id);
-    expect(revived.deletedAt).toBeNull();
-    expect(revived.fullName).toBe('Khôi Phục Từ Import');
+    expect(revived.deleted_at).toBeNull();
+    expect(revived.full_name).toBe('Khôi Phục Từ Import');
   });
 
   it('3. Transaction Rollback khi lỗi giữa chừng, Partial Mode, Idempotency (chạy lại 2 lần không nhân bản) & Concurrency (2 request song song)', async () => {
@@ -547,11 +546,11 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
     });
     simulateMidCommitCrash = false;
     expect(crashed.status).toBe(500);
-    expect(
-      await mainOrm.em.fork().count(StaffRecord, {
-        email: { $like: 'tx.never%' },
-      }),
-    ).toBe(0);
+    const leakedRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p5_staff_records" WHERE "email" LIKE $1',
+      ['tx.never%'],
+    );
+    expect(Number(leakedRes.rows[0]?.cnt ?? 0)).toBe(0);
 
     // 3b. Partial mode: ghi dòng đúng, bỏ qua dòng sai
     const partialRes = await apiJson<ImportCommitResult>(
@@ -604,11 +603,11 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
       },
     );
     expect(run2.body.data).toMatchObject({ created: 0, updated: 2 });
-    expect(
-      await mainOrm.em.fork().count(StaffRecord, {
-        email: { $in: ['idem1@example.com', 'idem2@example.com'] },
-      }),
-    ).toBe(2);
+    const idemCountRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p5_staff_records" WHERE "email" IN ($1, $2)',
+      ['idem1@example.com', 'idem2@example.com'],
+    );
+    expect(Number(idemCountRes.rows[0]?.cnt ?? 0)).toBe(2);
 
     // 3d. Concurrency: 2 request commit song song trùng tập email với onConflict='upsert' -> cả 2 đều 200, không sinh bản ghi trùng!
     const [concA, concB] = await Promise.all([
@@ -629,11 +628,11 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
     ]);
     expect(concA.status).toBe(200);
     expect(concB.status).toBe(200);
-    expect(
-      await mainOrm.em.fork().count(StaffRecord, {
-        email: { $in: ['race1@example.com', 'race2@example.com'] },
-      }),
-    ).toBe(2);
+    const raceCountRes = await mainPool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM "p5_staff_records" WHERE "email" IN ($1, $2)',
+      ['race1@example.com', 'race2@example.com'],
+    );
+    expect(Number(raceCountRes.rows[0]?.cnt ?? 0)).toBe(2);
   });
 
   it('4. Streaming Export .xlsx (§6.3): dùng lại bộ lọc danh sách, loại bỏ tuyệt đối cột sensitive và bọc Formula Injection', async () => {
@@ -743,7 +742,6 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
     expect(val5k.status).toBe(200);
     expect(val5k.body.data.summary.willCreate).toBe(5000);
 
-    seenWriteQueryUids.clear();
     mainWriteSqlCount = 0;
     const tCom0 = performance.now();
     const com5k = await apiJson<ImportCommitResult>(
@@ -763,7 +761,7 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
       commitMs,
       heapDeltaMb,
       writeQueries: mainWriteSqlCount,
-      ormBatchSize: mainOrm.config.get('batchSize'),
+      batchSize: IMPORT_CHUNK_SIZE,
     });
 
     expect(com5k.status).toBe(200);

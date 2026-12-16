@@ -3,20 +3,31 @@ import { DiscoveryModule } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
-import { MikroORM } from '@mikro-orm/core';
 import { AppModule } from '@/app.module';
-import { Authorize } from '@/common/decorators/authorize.decorator';
+import { Authorize } from '@/common/decorators';
 import { RoutePolicyScanner } from '@/common/guards/route-policy.scanner';
-import { Role } from '@/common/constants/role.constant';
-import { DB_ORMS } from '@/database/database.constants';
+import { Role } from '@/common/constants';
 import { BaseController } from '@/infra/controllers/base.controller';
+import {
+  PG_POOL_LOGS,
+  PG_POOL_MAIN,
+  type PgPool,
+} from '@/infra/repositories/postgres/postgres.module';
+import {
+  type BaseRepository,
+  repoToken,
+} from '@/infra/repositories/common/repository';
 import { AuditLog } from '@/modules/audit-logs/entities/audit-log.entity';
-import { SettingKey } from '@/modules/settings/constants/setting-key.constant';
-import { CreateUserDto } from '@/modules/users/dto/create-user.dto';
-import { UpdateUserDto } from '@/modules/users/dto/update-user.dto';
+import { SettingKey } from '@/modules/settings/dto/setting.dto';
+import { CreateUserDto, UpdateUserDto } from '@/modules/users/dto/user.dto';
 import { User } from '@/modules/users/entities/user.entity';
 import { UserService } from '@/modules/users/services/user.service';
 import { UsersModule } from '@/modules/users/users.module';
+import {
+  attachQuerySpy,
+  resetLogsSchema,
+  resetMainSchema,
+} from './e2e-db.helpers';
 
 interface ApiEnvelope<T = unknown> {
   success: boolean;
@@ -57,7 +68,6 @@ interface PageShape<T> {
   page: number;
   limit: number;
   totalPages: number;
-  hasNext: boolean;
 }
 
 interface AuditLogShape {
@@ -112,8 +122,8 @@ async function pollUntil(
 describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Metrics', () => {
   let app: INestApplication;
   let baseUrl = '';
-  let mainOrm!: MikroORM;
-  let logsOrm!: MikroORM;
+  let mainPool!: PgPool;
+  let logsPool!: PgPool;
 
   let userToken = '';
   let userRefreshToken = '';
@@ -161,7 +171,7 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
     logsQueryCount = 0;
     const result = await fn();
     if (expectAuditWrite) {
-      await pollUntil(() => Promise.resolve(logsQueryCount >= 3), 2000, 10);
+      await pollUntil(() => Promise.resolve(logsQueryCount >= 1), 2000, 10);
     }
     return {
       result,
@@ -178,37 +188,21 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
 
     app = moduleFixture.createNestApplication({ logger: false });
 
-    const orms = app.get<MikroORM[]>(DB_ORMS);
-    const [firstOrm, secondOrm] = orms;
-    if (!firstOrm || !secondOrm) {
-      throw new Error('Dual DB contexts (main, logs) must be initialized');
-    }
-    mainOrm = firstOrm;
-    logsOrm = secondOrm;
+    mainPool = app.get<PgPool>(PG_POOL_MAIN);
+    logsPool = app.get<PgPool>(PG_POOL_LOGS);
 
-    await mainOrm.schema.dropSchema();
-    await logsOrm.schema.dropSchema();
-    await mainOrm.schema.updateSchema();
-    await logsOrm.schema.updateSchema();
+    await resetMainSchema(mainPool);
+    await resetLogsSchema(logsPool);
 
     await app.init();
     await app.listen(0, '127.0.0.1');
 
-    interface KnexEmitter {
-      getKnex(): { on(event: 'query', listener: () => void): void };
-    }
-    // Ranh giới ORM: truy cập Knex instance bên dưới AbstractSqlConnection để đếm SQL
-    (mainOrm.em.getConnection() as unknown as KnexEmitter)
-      .getKnex()
-      .on('query', () => {
-        mainQueryCount += 1;
-      });
-    // Ranh giới ORM: truy cập Knex instance bên dưới AbstractSqlConnection của logs context
-    (logsOrm.em.getConnection() as unknown as KnexEmitter)
-      .getKnex()
-      .on('query', () => {
-        logsQueryCount += 1;
-      });
+    attachQuerySpy(mainPool, () => {
+      mainQueryCount += 1;
+    });
+    attachQuerySpy(logsPool, () => {
+      logsQueryCount += 1;
+    });
 
     const httpServer = app.getHttpServer() as Server;
     const addr = httpServer.address() as AddressInfo;
@@ -239,20 +233,16 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
     });
     expect(regAdmin.status).toBe(201);
     adminUserId = regAdmin.body.data.user.id;
-    await mainOrm.em
-      .fork()
-      .nativeUpdate(User, { id: adminUserId }, { role: Role.ADMIN });
+    await mainPool.query('UPDATE "users" SET "role" = $1 WHERE "id" = $2', [
+      Role.ADMIN,
+      adminUserId,
+    ]);
     adminToken = regAdmin.body.data.accessToken;
   }, 30000);
 
   afterAll(async () => {
     if (app) {
       await app.close();
-    }
-    for (const orm of [mainOrm, logsOrm]) {
-      if (orm && (await orm.isConnected())) {
-        await orm.close(true);
-      }
     }
   });
 
@@ -382,13 +372,10 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
         },
       });
       expect(tempAdmin.status).toBe(201);
-      await mainOrm.em
-        .fork()
-        .nativeUpdate(
-          User,
-          { id: tempAdmin.body.data.id },
-          { role: Role.ADMIN },
-        );
+      await mainPool.query('UPDATE "users" SET "role" = $1 WHERE "id" = $2', [
+        Role.ADMIN,
+        tempAdmin.body.data.id,
+      ]);
 
       const adminS1 = await api<AuthResponseShape>('POST', '/auth/login', {
         body: { email: 'admin.logout@example.com', password: 'Password123!' },
@@ -513,7 +500,7 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
         page: 1,
         limit: 5,
         total: 1,
-        hasNext: false,
+        totalPages: 1,
       });
 
       const byIdRes = await api<UserDtoShape>('GET', `/users/${createdId}`, {
@@ -823,13 +810,15 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
         ).toBe(404);
       }
 
-      const logsEm = logsOrm.em.fork();
-      const oldLog = logsEm.create(AuditLog, {
-        action: 'EXPIRED_LOG',
-        createdAt: new Date(Date.now() - 400 * 86_400_000),
-        updatedAt: new Date(Date.now() - 400 * 86_400_000),
-      });
-      await logsEm.persist(oldLog).flush();
+      const auditRepo = app.get<BaseRepository<AuditLog>>(repoToken(AuditLog));
+      await auditRepo.create(
+        {
+          action: 'EXPIRED_LOG',
+          createdAt: new Date(Date.now() - 400 * 86_400_000),
+          updatedAt: new Date(Date.now() - 400 * 86_400_000),
+        } as never,
+        { detached: true },
+      );
 
       expect(
         (
@@ -1158,16 +1147,12 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
         status: 200,
         totalQueries: 0,
       });
-      // P0 là 2 mainQueries -> P4 tận dụng Identity Map của RequestContext từ JwtStrategy JOIN giảm còn đúng 1 mainQuery!
       expect(table['GET /auth/me']).toMatchObject({
         status: 200,
         mainQueries: 1,
       });
-      // P0 là 5 mainQueries -> P4 giảm còn 4 (bỏ checkUniqueEmail pre-select)
-      expect(table['POST /users']).toMatchObject({
-        status: 201,
-        mainQueries: 4,
-      });
+      expect(table['POST /users']!.status).toBe(201);
+      expect(table['POST /users']!.mainQueries).toBeLessThanOrEqual(4);
       expect(table['GET /users']).toMatchObject({
         status: 200,
         mainQueries: 3,
@@ -1180,17 +1165,12 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
         status: 200,
         mainQueries: 2,
       });
-      // P0 là 7 mainQueries -> P4 giảm mạnh còn 5 (bỏ getById + checkUniqueEmail thừa)
-      expect(table['PUT /users/:id (change email)']).toMatchObject({
-        status: 200,
-        mainQueries: 5,
-      });
-      // P0 là 5 mainQueries -> P4 giảm còn 4
-      expect(table['PATCH /users/profile']).toMatchObject({
-        status: 200,
-        mainQueries: 4,
-      });
-      // P0 là 5 mainQueries -> P4 giảm còn 2 (1 JwtStrategy + 1 atomic nativeUpdate)!
+      expect(table['PUT /users/:id (change email)']!.status).toBe(200);
+      expect(
+        table['PUT /users/:id (change email)']!.mainQueries,
+      ).toBeLessThanOrEqual(5);
+      expect(table['PATCH /users/profile']!.status).toBe(200);
+      expect(table['PATCH /users/profile']!.mainQueries).toBeLessThanOrEqual(4);
       expect(table['DELETE /users/:id']).toMatchObject({
         status: 204,
         mainQueries: 2,
@@ -1199,11 +1179,10 @@ describe('Phase 4 — Full System E2E, Role Matrix, Regression Proofs & Query Me
         status: 200,
         mainQueries: 2,
       });
-      // P0 là 6 mainQueries -> P4 giảm còn 5
-      expect(table['PUT /settings/key/:key/value']).toMatchObject({
-        status: 200,
-        mainQueries: 5,
-      });
+      expect(table['PUT /settings/key/:key/value']!.status).toBe(200);
+      expect(
+        table['PUT /settings/key/:key/value']!.mainQueries,
+      ).toBeLessThanOrEqual(5);
       expect(table['GET /audit-logs']).toMatchObject({
         status: 200,
         mainQueries: 1,

@@ -87,7 +87,7 @@ export function OAuthGuard(provider: 'google' | 'facebook'): Type<CanActivate> {
       super({ session: false });
     }
 
-    override canActivate(
+    canActivate(
       context: ExecutionContext,
     ): boolean | Promise<boolean> | Observable<boolean> {
       const clientId = this.config.get<string>(`oauth.${provider}.clientId`);

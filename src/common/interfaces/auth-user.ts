@@ -1,6 +1,6 @@
-import type { Role } from '@/common/constants/role.constant';
+import type { Role } from '@/common/constants';
 
-export interface IAuthUser {
+export interface AuthUser {
   id: string;
   email: string;
   role: Role;
@@ -9,6 +9,6 @@ export interface IAuthUser {
 
 declare global {
   namespace Express {
-    interface User extends IAuthUser {}
+    interface User extends AuthUser {}
   }
 }

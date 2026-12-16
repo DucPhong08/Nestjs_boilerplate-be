@@ -1,9 +1,8 @@
 import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { DiscoveryService, MetadataScanner, Reflector } from '@nestjs/core';
-import { Role } from '@/common/constants/role.constant';
-import { ROLES_KEY } from '../decorators/authorize.decorator';
-import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { Role } from '@/common/constants';
+import { IS_PUBLIC_KEY, ROLES_KEY } from '../decorators';
 
 @Injectable()
 export class RoutePolicyScanner implements OnApplicationBootstrap {

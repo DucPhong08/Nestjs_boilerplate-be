@@ -1,4 +1,5 @@
-import { Inject, Logger, Optional } from '@nestjs/common';
+import { Inject, Logger, Module, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ConnectedSocket,
   MessageBody,
@@ -11,21 +12,126 @@ import {
   WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import type { IAuthUser } from '@/common/interfaces/auth-user.interface';
-import {
-  WS_AUTH_VERIFIER,
-  type WsAuthVerifier,
-} from '@/common/interfaces/ws-auth.interface';
+import type { AuthUser } from '@/common/interfaces/auth-user';
+import { resolveCorsOrigins, type AppConfig } from '@/config/configuration';
+
+export const WS_AUTH_VERIFIER = Symbol('WS_AUTH_VERIFIER');
+
+export interface WsAuthResult {
+  user: AuthUser;
+  exp?: number;
+}
+
+export interface WsAuthVerifier {
+  authenticate(token: string): Promise<WsAuthResult>;
+}
 
 interface AuthenticatedSocket extends Socket {
   userId?: string;
-  user?: IAuthUser;
+  user?: AuthUser;
 }
+
+export const WS_PACKET_AUTH_TTL_MS = 5_000;
+export const MAX_TIMEOUT_MS = 2_147_483_647;
 
 const roomOf = (userId: string): string => `user:${userId}`;
 
+export function isWsOriginAllowed(
+  origin: string | undefined,
+  policy: boolean | readonly string[],
+): boolean {
+  if (policy === true) return true;
+  if (!origin) return true;
+  if (policy === false) return false;
+  return policy.includes(origin);
+}
+
+export function scheduleExpiry(
+  expEpochSec: number,
+  onExpire: () => void,
+  nowFn: () => number = Date.now,
+): () => void {
+  let activeTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelled = false;
+  const expMs = expEpochSec * 1000;
+
+  const arm = () => {
+    if (cancelled) return;
+    const remaining = expMs - nowFn();
+    if (remaining <= 0) {
+      onExpire();
+      return;
+    }
+    const delay = Math.min(remaining, MAX_TIMEOUT_MS);
+    activeTimer = setTimeout(() => {
+      if (cancelled) return;
+      if (expMs - nowFn() <= 0) onExpire();
+      else arm();
+    }, delay);
+  };
+
+  arm();
+  return () => {
+    cancelled = true;
+    if (activeTimer !== undefined) clearTimeout(activeTimer);
+  };
+}
+
+function packetAuth(
+  verifier: WsAuthVerifier,
+  token: string,
+  initialResult: WsAuthResult,
+  ttlMs = WS_PACKET_AUTH_TTL_MS,
+): () => Promise<WsAuthResult> {
+  let cached: { result: WsAuthResult; verifiedAt: number } | undefined = {
+    result: initialResult,
+    verifiedAt: Date.now(),
+  };
+  let inFlight: Promise<WsAuthResult> | undefined;
+
+  return () => {
+    const now = Date.now();
+    if (cached) {
+      if (cached.result.exp && now >= cached.result.exp * 1000) {
+        return Promise.reject(new Error('Token expired'));
+      }
+      if (now - cached.verifiedAt < ttlMs) {
+        return Promise.resolve(cached.result);
+      }
+    }
+    if (inFlight) return inFlight;
+
+    const req = verifier.authenticate(token).then(
+      (res) => {
+        cached = { result: res, verifiedAt: Date.now() };
+        inFlight = undefined;
+        return res;
+      },
+      (err: unknown) => {
+        cached = undefined;
+        inFlight = undefined;
+        throw err instanceof Error ? err : new Error(String(err));
+      },
+    );
+    inFlight = req;
+    return req;
+  };
+}
+
 @WebSocketGateway({
-  cors: { origin: true, credentials: true },
+  cors: {
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
+      if (isWsOriginAllowed(origin, resolveCorsOrigins())) {
+        callback(null, true);
+      } else {
+        callback(new Error('CORS origin not allowed'), false);
+      }
+    },
+    credentials: true,
+  },
   namespace: '/',
 })
 export class WebsocketGateway
@@ -41,18 +147,33 @@ export class WebsocketGateway
     @Optional()
     @Inject(WS_AUTH_VERIFIER)
     private readonly authVerifier?: WsAuthVerifier,
+    @Optional()
+    private readonly configService?: ConfigService,
   ) {}
 
   afterInit(): void {
     this.logger.log('Khởi tạo WebSocket Gateway thành công');
   }
 
+  private corsPolicy(): boolean | readonly string[] {
+    return (
+      this.configService?.get<AppConfig>('app')?.corsOrigins ??
+      resolveCorsOrigins()
+    );
+  }
+
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
     try {
       const { auth, headers } = client.handshake as {
         auth?: { token?: string };
-        headers: { authorization?: string };
+        headers: { authorization?: string; origin?: string };
       };
+      if (!isWsOriginAllowed(headers?.origin, this.corsPolicy())) {
+        this.logger.warn(`Client ${client.id} bị từ chối bởi chính sách CORS`);
+        client.disconnect(true);
+        return;
+      }
+
       const token =
         auth?.token ??
         headers.authorization?.replace(/^Bearer\s+/i, '') ??
@@ -67,34 +188,32 @@ export class WebsocketGateway
       }
 
       const verifier = this.authVerifier;
-      const initialAuth = verifier.authenticate(token);
+      const initialResult = await verifier.authenticate(token);
+      if (!client.connected) return;
+
+      const verifyPacket = packetAuth(verifier, token, initialResult);
+
       client.use((_packet, next) => {
-        void initialAuth
-          .then(() => verifier.authenticate(token))
-          .then(
-            ({ user }) => {
-              client.user = user;
-              next();
-            },
-            () => {
-              next(new Error('Unauthorized'));
-              client.disconnect(true);
-            },
-          );
+        void verifyPacket().then(
+          ({ user }) => {
+            client.user = user;
+            next();
+          },
+          () => {
+            next(new Error('Unauthorized'));
+            client.disconnect(true);
+          },
+        );
       });
 
-      const { user, exp } = await initialAuth;
-      if (!client.connected) return;
+      const { user, exp } = initialResult;
 
       client.userId = user.id;
       client.user = user;
 
       if (exp) {
-        const timer = setTimeout(
-          () => client.disconnect(true),
-          Math.max(0, exp * 1000 - Date.now()),
-        );
-        client.once('disconnect', () => clearTimeout(timer));
+        const cancelExpiry = scheduleExpiry(exp, () => client.disconnect(true));
+        client.once('disconnect', cancelExpiry);
       }
 
       let sockets = this.userSockets.get(user.id);
@@ -202,3 +321,9 @@ export class WebsocketGateway
     return this.userSockets.size;
   }
 }
+
+@Module({
+  providers: [WebsocketGateway],
+  exports: [WebsocketGateway],
+})
+export class WebsocketModule {}

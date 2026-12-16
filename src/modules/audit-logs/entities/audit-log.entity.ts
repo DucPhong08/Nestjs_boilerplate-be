@@ -1,70 +1,68 @@
-import { Entity, Index, Property } from '@mikro-orm/core';
 import { BaseEntity } from '@/common/entity/base.entity';
+import { EntityMeta, Field } from '@/infra/dto/field.decorator';
 
-@Entity({ tableName: 'audit_logs' })
-@Index({ properties: ['uId', 'createdAt'] })
-@Index({ properties: ['action', 'createdAt'] })
+@EntityMeta({ table: 'audit_logs', context: 'logs' })
 export class AuditLog extends BaseEntity {
-  @Property()
+  @Field({ index: true })
   action!: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   entityType?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   entityId?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   sourceId?: string;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   changes?: Record<string, unknown>;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true, index: true })
   uId?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   uCode?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   uName?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   uEmail?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   ipAddress?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   userAgent?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   endpoint?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   method?: string;
 
-  @Property({ nullable: true })
+  @Field({ nullable: true })
   requestType?: string;
 
-  @Property({ type: 'text', nullable: true })
+  @Field({ type: 'text', nullable: true })
   description?: string;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   metadata?: Record<string, unknown>;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   data?: unknown;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   query?: unknown;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   param?: unknown;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   response?: unknown;
 
-  @Property({ type: 'json', nullable: true })
+  @Field({ type: 'json', nullable: true })
   error?: unknown;
 }

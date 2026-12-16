@@ -115,8 +115,18 @@
     "rootDir": ".",
     "testRegex": "test/unit/.*\\.spec\\.ts$",
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest"
+      "^.+\\.(t|j)s$": [
+        "ts-jest",
+        {
+          "tsconfig": {
+            "allowJs": true
+          }
+        }
+      ]
     },
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(@nestjs/bull|@nestjs/bull-shared|uuid|p-limit|yocto-queue)/)"
+    ],
     "collectCoverageFrom": [
       "src/**/*.(t|j)s"
     ],

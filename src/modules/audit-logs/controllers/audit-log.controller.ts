@@ -1,15 +1,12 @@
-import {
-  Controller,
-  Delete,
-  HttpStatus,
-  ParseIntPipe,
-  Query,
-} from '@nestjs/common';
-import { ApiQuery, ApiTags } from '@nestjs/swagger';
-import { Role } from '@/common/constants/role.constant';
-import { Authorize } from '@/common/decorators/authorize.decorator';
+import { Controller, Delete, Query } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
+import { Role } from '@/common/constants';
+import { Authorize } from '@/common/decorators';
 import { BaseController } from '@/infra/controllers/base.controller';
-import { AuditLogConditionDto } from '../dto/audit-log-condition.dto';
+import {
+  AuditLogConditionDto,
+  CleanupAuditLogQueryDto,
+} from '../dto/audit-log.dto';
 import { AuditLog } from '../entities/audit-log.entity';
 import { AuditLogService } from '../services/audit-log.service';
 
@@ -30,18 +27,10 @@ export class AuditLogController extends BaseController({
 
   @Delete('cleanup')
   @Authorize(Role.ADMIN)
-  @ApiQuery({ name: 'days', required: false, type: Number, example: 90 })
   async cleanup(
-    @Query(
-      'days',
-      new ParseIntPipe({
-        optional: true,
-        errorHttpStatusCode: HttpStatus.BAD_REQUEST,
-      }),
-    )
-    days = 90,
+    @Query() query: CleanupAuditLogQueryDto,
   ): Promise<{ deleted: number }> {
-    const deleted = await this.auditLogService.cleanup(days);
+    const deleted = await this.auditLogService.cleanup(query.days);
     return { deleted };
   }
 }

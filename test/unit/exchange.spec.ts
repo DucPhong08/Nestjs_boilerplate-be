@@ -1,32 +1,30 @@
-import { Entity, Property } from '@mikro-orm/core';
 import * as exceljs from 'exceljs';
 import { BaseEntity } from '@/common/entity/base.entity';
+import { Field } from '@/infra/dto/field.decorator';
 import { escapeFormula, resolveColumns } from '@/infra/excel/workbook';
-import { buildImportTemplate } from '@/infra/exchange/exchange.service';
-import type { ExchangeConfig } from '@/infra/exchange/exchange.types';
+import { importTemplate, type ExchangeConfig } from '@/infra/exchange/service';
 import {
   reconcileConflicts,
-  validateAndDedupeRows,
+  validateRows,
 } from '@/infra/exchange/row-validator';
 
-@Entity()
 class SampleMember extends BaseEntity {
-  @Property()
+  @Field()
   email!: string;
 
-  @Property()
+  @Field()
   fullName!: string;
 
-  @Property()
+  @Field()
   role!: string;
 
-  @Property()
+  @Field({ type: 'boolean' })
   isActive!: boolean;
 
-  @Property()
+  @Field()
   password!: string;
 
-  @Property()
+  @Field({ type: 'date' })
   createdAtDate!: Date;
 }
 
@@ -106,8 +104,8 @@ describe('Phase 5 — Excel & Exchange Pure Unit Specs', () => {
     expect(escapeFormula(42)).toBe(42);
   });
 
-  it('buildImportTemplate tạo đủ sheet Dữ liệu + Hướng dẫn + _Enums ẩn và gắn DataValidation theo dải ô', async () => {
-    const buf = await buildImportTemplate(SampleMemberExchange);
+  it('importTemplate tạo đủ sheet Dữ liệu + Hướng dẫn + _Enums ẩn và gắn DataValidation theo dải ô', async () => {
+    const buf = await importTemplate(SampleMemberExchange);
     const wb = new exceljs.Workbook();
     await wb.xlsx.load(buf as unknown as Parameters<typeof wb.xlsx.load>[0]);
 
@@ -150,7 +148,7 @@ describe('Phase 5 — Excel & Exchange Pure Unit Specs', () => {
   it('validateAndDedupeRows + reconcileConflicts hoạt động thuần bộ nhớ với Discriminated Union', () => {
     const cols = resolveColumns(SampleMemberExchange.columns, 'import');
     const keyCols = cols.filter((c) => c.key);
-    const rows = validateAndDedupeRows(
+    const rows = validateRows(
       [
         {
           rowNumber: 2,
