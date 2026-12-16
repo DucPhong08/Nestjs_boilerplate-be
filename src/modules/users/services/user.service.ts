@@ -5,10 +5,11 @@ import { Role } from '@/common/constants';
 import { cleanEmail } from '@/common/utils';
 import type { AuthConfig } from '@/config/configuration';
 import { num } from '@/config/env';
-import type {
-  ActionContext,
-  BulkResult,
-  WhereFilter,
+import {
+  InjectRepository,
+  type ActionContext,
+  type BulkResult,
+  type WhereFilter,
 } from '@/infra/repositories/common/repository';
 import { BaseService } from '@/infra/services/base.service';
 import type { OAuthProfile } from '@/modules/auth/auth.types';
@@ -19,17 +20,17 @@ import type {
   UpdateUserDto,
 } from '../dto/user.dto';
 import { User } from '../entities/user.entity';
-import { UserRepository } from '../repositories/user.repository';
+import type { UserRepo } from '../repositories/user.repository';
 
 @Injectable()
 export class UserService extends BaseService<
   User,
   CreateUserDto,
   UpdateUserDto,
-  UserRepository
+  UserRepo
 > {
   constructor(
-    userRepo: UserRepository,
+    @InjectRepository(User) userRepo: UserRepo,
     private readonly config: ConfigService,
   ) {
     super(userRepo);

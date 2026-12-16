@@ -77,7 +77,7 @@ function collectFiles(
 ): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.next') continue;
+    if (['.git', '.next', 'node_modules'].includes(entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) out.push(...collectFiles(full, predicate));
     else if (entry.isFile() && predicate(entry.name)) out.push(full);
@@ -369,14 +369,14 @@ describe('Black-box Acceptance Contract (R1 & R3)', () => {
   });
 
   describe('R3 — base-fe scaffold, Tailwind v3 pin & skills presence', () => {
-    const feRoot = existsSync(join(rootDir, 'base-fe'))
+    const feRoot = existsSync(join(rootDir, 'base-fe', 'package.json'))
       ? join(rootDir, 'base-fe')
       : resolve(rootDir, '../base-fe');
 
     it('declares next, typescript, tailwindcss pinned to 3.x (not 4.x), lucide-react, and no nested .git', () => {
       const pkgPath = join(feRoot, 'package.json');
       expect(existsSync(pkgPath)).toBe(true);
-      expect(existsSync(join(feRoot, '.git'))).toBe(false);
+      expect(existsSync(join(rootDir, 'base-fe', '.git'))).toBe(false);
 
       const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
         dependencies?: Record<string, string>;

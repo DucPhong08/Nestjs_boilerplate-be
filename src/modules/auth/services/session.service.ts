@@ -6,12 +6,13 @@ import ms, { type StringValue } from 'ms';
 import { AppError } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import type { AuthConfig } from '@/config/configuration';
+import { InjectRepository } from '@/infra/repositories/common/repository';
 import type { User } from '@/modules/users/entities/user.entity';
 import type { JwtPayload, RequestMeta, TokenPair } from '../auth.types';
-import type { SessionEntity } from '../entities/session.entity';
-import {
-  SessionRepository,
-  type SessionWithUser,
+import { SessionEntity } from '../entities/session.entity';
+import type {
+  SessionRepo,
+  SessionWithUser,
 } from '../repositories/session.repository';
 
 @Injectable()
@@ -20,7 +21,7 @@ export class SessionService {
   private readonly refreshTtlMs: number;
 
   constructor(
-    private readonly repo: SessionRepository,
+    @InjectRepository(SessionEntity) private readonly repo: SessionRepo,
     private readonly jwtService: JwtService,
     configService: ConfigService,
   ) {

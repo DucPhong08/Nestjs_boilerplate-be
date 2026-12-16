@@ -87,6 +87,7 @@ export const FILTER_OPS = [
   'ilike',
   'between',
   'null',
+  'isNull',
 ] as const;
 
 export type FilterOp = (typeof FILTER_OPS)[number];
@@ -207,9 +208,13 @@ function filterClause(
     case 'eq':
       return { [field]: asScalar(val, field, fieldKind) };
     case 'null':
+    case 'isNull':
       return { [field]: asBool(val, field) ? null : { $ne: null } };
     case 'like':
     case 'ilike':
+      if (fieldKind && fieldKind !== 'string' && fieldKind !== 'enum') {
+        badQuery('QUERY_OPERATOR_NOT_ALLOWED', field);
+      }
       return { [field]: { [`$${op}`]: `%${escapeLike(asText(val, field))}%` } };
     case 'in':
     case 'nin':
@@ -246,7 +251,9 @@ function parseConditions(
       pushClause(field, 'eq', rawVal);
       continue;
     }
-    for (const [op, opVal] of Object.entries(rawVal)) {
+    const entries = Object.entries(rawVal);
+    if (!entries.length) badField(field, 'INVALID_OBJECT');
+    for (const [op, opVal] of entries) {
       if (opVal !== undefined) pushClause(field, op, opVal);
     }
   }
@@ -268,16 +275,22 @@ function parseFilterClauses(
   };
 
   for (const [key, val] of Object.entries(query)) {
-    if (val === undefined) continue;
+    if (val === undefined || !key.startsWith('filter[')) continue;
     const match = BRACKET_RE.exec(key);
-    if (match) pushClause(match[1] ?? '', match[2] ?? 'eq', val);
+    if (!match) badField('filter', 'INVALID_FIELD');
+    pushClause(match[1] ?? '', match[2] ?? 'eq', val);
   }
   for (const rawObj of [query.filter, query.condition]) {
     if (rawObj !== undefined) parseConditions(rawObj, pushClause);
   }
-  if (typeof query.q === 'string' && query.q.trim()) {
+  const keyword = query.q ?? query.search;
+  if (keyword !== undefined && typeof keyword !== 'string') {
+    badField('q', 'INVALID_SCALAR');
+  }
+  const search = keyword?.trim();
+  if (search) {
     if (!searchable.length) badQuery('QUERY_SEARCH_NOT_ALLOWED', 'q');
-    const pattern = `%${escapeLike(query.q.trim())}%`;
+    const pattern = `%${escapeLike(search)}%`;
     clauses.push({
       $or: searchable.map((f) => ({ [f]: { $ilike: pattern } })),
     });
