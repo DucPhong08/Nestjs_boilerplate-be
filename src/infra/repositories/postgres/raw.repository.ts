@@ -45,14 +45,14 @@ import {
   compileSelectSql,
   compileUpdateSql,
   compileWhere,
-  deriveTable,
+  tableConfig,
   execChunked,
   execUpsertGroups,
   hydratePgRow,
-  normalizeRows,
-  normalizeTable,
+  stampRows,
+  toPgTable,
   quoteIdent,
-  resolveColumn,
+  pgColumn,
   type NormalizedPgTable,
 } from './sql';
 
@@ -61,13 +61,13 @@ export interface RawQueryContext {
   detached?: boolean;
 }
 
-export interface RawQueryOrThrowContext extends RawQueryContext {
+export interface RawThrowContext extends RawQueryContext {
   errorCode?: string;
 }
 
 export type RawRowTarget<T extends object> = Type<T> | PgRowMapper<T>;
 
-function resolveRawCall<T extends object, Ctx extends RawQueryContext>(
+function rawCallArgs<T extends object, Ctx extends RawQueryContext>(
   targetOrCtx: RawRowTarget<T> | Ctx | undefined,
   maybeCtx: Ctx | undefined,
   fallback: PgRowMapper<T>,
@@ -97,7 +97,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
         `RawRepository("${entityClass.name}") yêu cầu PgPool (PostgreSQL), không hỗ trợ context đang dùng MongoDB.`,
       );
     }
-    this.table = normalizeTable(deriveTable(entityClass, config), entityClass);
+    this.table = toPgTable(tableConfig(entityClass, config), entityClass);
     this.idField = this.table.idField;
     this.supportsSoftDelete = this.table.softDelete;
   }
@@ -110,7 +110,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     return compileSelect(select ? { select } : undefined, this.table);
   }
 
-  protected normalizeWrite(
+  protected toWriteData(
     data: Record<string, unknown>,
     mode: 'create' | 'update',
   ): Record<string, unknown> {
@@ -134,21 +134,29 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     });
   }
 
-  private async selectRows(
-    where: WhereFilter<E>,
-    opts: QueryOptions<E> | undefined,
-    limit: number,
+  private async runSelect(
+    compiled: CompiledSql,
+    opts?: QueryOptions<E>,
   ): Promise<E[]> {
-    const { sql, params } = compileSelectSql({
-      table: this.table,
-      where,
-      opts,
-      limit,
-    });
-    const res = await this.executor(opts?.tx).query(sql, params);
+    const res = await this.executor(opts?.tx).query(
+      compiled.sql,
+      compiled.params,
+    );
     const customSelect = Boolean(opts?.select?.length);
     return res.rows.map((r) =>
       this.hydrate(r, { lean: opts?.lean, customSelect }),
+    );
+  }
+
+  private selectRows(
+    where: WhereFilter<E>,
+    opts: QueryOptions<E> | undefined,
+    limit: number,
+    extra?: readonly string[],
+  ): Promise<E[]> {
+    return this.runSelect(
+      compileSelectSql({ table: this.table, where, opts, limit, extra }),
+      opts,
     );
   }
 
@@ -192,7 +200,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     targetOrCtx?: RawRowTarget<T> | RawQueryContext,
     maybeCtx?: RawQueryContext,
   ): Promise<T[]> {
-    const { ctx, mapper } = resolveRawCall(
+    const { ctx, mapper } = rawCallArgs(
       targetOrCtx,
       maybeCtx,
       (row) => this.hydrate(row) as unknown as T,
@@ -217,7 +225,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     targetOrCtx?: RawRowTarget<T> | RawQueryContext,
     maybeCtx?: RawQueryContext,
   ): Promise<T | null> {
-    const { ctx, mapper } = resolveRawCall(
+    const { ctx, mapper } = rawCallArgs(
       targetOrCtx,
       maybeCtx,
       (row) => this.hydrate(row) as unknown as T,
@@ -233,21 +241,21 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
   queryOneOrThrow(
     sql: string,
     params?: readonly unknown[],
-    ctx?: RawQueryOrThrowContext,
+    ctx?: RawThrowContext,
   ): Promise<E>;
   queryOneOrThrow<T extends object>(
     sql: string,
     params: readonly unknown[] | undefined,
     target: RawRowTarget<T>,
-    ctx?: RawQueryOrThrowContext,
+    ctx?: RawThrowContext,
   ): Promise<T>;
   async queryOneOrThrow<T extends object = E>(
     sql: string,
     params: readonly unknown[] = [],
-    targetOrCtx?: RawRowTarget<T> | RawQueryOrThrowContext,
-    maybeCtx?: RawQueryOrThrowContext,
+    targetOrCtx?: RawRowTarget<T> | RawThrowContext,
+    maybeCtx?: RawThrowContext,
   ): Promise<T> {
-    const { ctx, mapper } = resolveRawCall(
+    const { ctx, mapper } = rawCallArgs(
       targetOrCtx,
       maybeCtx,
       (row) => this.hydrate(row) as unknown as T,
@@ -313,21 +321,14 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: QueryOptions<E>,
   ): Promise<Map<string, E>> {
     const key = String(keyField);
-    resolveColumn(key, this.table);
-    const limit = posInt(opts?.limit, DEFAULT_MANY_LIMIT);
-    const { sql, params } = compileSelectSql({
-      table: this.table,
+    pgColumn(key, this.table);
+    const rows = await this.selectRows(
       where,
       opts,
-      limit,
-      extra: [key],
-    });
-    const res = await this.executor(opts?.tx).query(sql, params);
-    const customSelect = Boolean(opts?.select?.length);
-    return rowsToMap(
-      res.rows.map((r) => this.hydrate(r, { lean: opts?.lean, customSelect })),
-      keyField,
+      posInt(opts?.limit, DEFAULT_MANY_LIMIT),
+      [key],
     );
+    return rowsToMap(rows, keyField);
   }
 
   async getPage(
@@ -335,7 +336,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: QueryOptions<E>,
   ): Promise<PageResult<E>> {
     const { page, limit, offset } = paginate(opts);
-    const { sql, params } = compilePageSql({
+    const compiled = compilePageSql({
       table: this.table,
       where,
       opts,
@@ -344,11 +345,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     });
     const total =
       opts?.withTotal === false ? -1 : await this.count(where, opts);
-    const res = await this.executor(opts?.tx).query(sql, params);
-    const customSelect = Boolean(opts?.select?.length);
-    const rows = res.rows.map((r) =>
-      this.hydrate(r, { lean: opts?.lean, customSelect }),
-    );
+    const rows = await this.runSelect(compiled, opts);
     return pageResult(rows, total, page, limit);
   }
 
@@ -378,11 +375,8 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
   }
 
   async create(data: object, opts?: ActionContext<E>): Promise<E> {
-    const input = this.normalizeWrite(
-      data as Record<string, unknown>,
-      'create',
-    );
-    const [row] = normalizeRows([input], this.table);
+    const input = this.toWriteData(data as Record<string, unknown>, 'create');
+    const [row] = stampRows([input], this.table);
     if (!row) throw AppError.badRequest('EMPTY_INSERT_FORBIDDEN');
     return await this.execReturning(
       this.executor(opts?.tx, opts?.detached),
@@ -395,10 +389,8 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: ActionContext<E>,
   ): Promise<BulkResult> {
     if (!rows.length) return { count: 0 };
-    const normalized = normalizeRows(
-      rows.map((r) =>
-        this.normalizeWrite(r as Record<string, unknown>, 'create'),
-      ),
+    const normalized = stampRows(
+      rows.map((r) => this.toWriteData(r as Record<string, unknown>, 'create')),
       this.table,
     );
     const requestedChunk = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
@@ -425,7 +417,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     }
     if (!rows.length) return { count: 0 };
     const prepared = rows.map((r) =>
-      this.normalizeWrite(r as Record<string, unknown>, 'create'),
+      this.toWriteData(r as Record<string, unknown>, 'create'),
     );
     const requestedChunk = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
     return await this.transactional(
@@ -451,7 +443,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const compiled = compileUpdateSql(
       this.table,
       withScope(where, opts?.scope, this.table.jsonFields),
-      this.normalizeWrite(data as Record<string, unknown>, 'update'),
+      this.toWriteData(data as Record<string, unknown>, 'update'),
       true,
     );
     return await this.execReturning(
@@ -469,7 +461,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const compiled = compileUpdateSql(
       this.table,
       withScope(where, opts?.scope, this.table.jsonFields),
-      this.normalizeWrite(data as Record<string, unknown>, 'update'),
+      this.toWriteData(data as Record<string, unknown>, 'update'),
       false,
     );
     return await this.execRowCount(

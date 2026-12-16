@@ -5,7 +5,7 @@ import { Test } from '@nestjs/testing';
 import { Role } from '@/common/constants';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { attachHiddenFields } from '@/infra/repositories/common/helpers';
+import { hideFields } from '@/infra/repositories/common/helpers';
 import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
 import {
   DEFAULT_PG_POOL_TOKEN,
@@ -28,10 +28,10 @@ import {
   withTx,
 } from '@/infra/repositories/postgres/postgres.module';
 import {
-  deriveTable,
-  normalizeTable,
+  tableConfig,
+  toPgTable,
   quoteIdent,
-  resolveColumn,
+  pgColumn,
   compileWhere,
 } from '@/infra/repositories/postgres/sql';
 import { EntityMeta, Field } from '@/infra/dto/field.decorator';
@@ -257,7 +257,7 @@ describe('Backend R1 — src/infra/repositories/postgres & Inline Raw SQL Reposi
     });
   });
 
-  describe('Direct query(), queryOne(), queryOneOrThrow(), exec(), mapRow(), mapRows() & attachHiddenFields()', () => {
+  describe('Direct query(), queryOne(), queryOneOrThrow(), exec(), mapRow(), mapRows() & hideFields()', () => {
     it('thực thi SQL tham số hóa trực tiếp và chuyển hóa kết quả nhanh gọn', async () => {
       const { pool, calls } = makeMockPool((sql) => {
         if (sql.includes('WHERE id = $1')) {
@@ -336,9 +336,7 @@ describe('Backend R1 — src/infra/repositories/postgres & Inline Raw SQL Reposi
         exec(pool, 'UPDATE users SET is_active = $1', [false]),
       ).resolves.toEqual({ count: 3 });
 
-      const objWithHidden = attachHiddenFields({ id: '1', secret: 'abc' }, [
-        'secret',
-      ]);
+      const objWithHidden = hideFields({ id: '1', secret: 'abc' }, ['secret']);
       expect(objWithHidden.secret).toBe('abc');
       expect(JSON.parse(JSON.stringify(objWithHidden))).toEqual({ id: '1' });
       expect(calls[0]!.params).toEqual(['u-1']);
@@ -593,7 +591,7 @@ describe('Backend R1 — src/infra/repositories/postgres & Inline Raw SQL Reposi
         deletedAt?: Date | null;
       }
 
-      const derived = deriveTable(AutoItemEntity);
+      const derived = tableConfig(AutoItemEntity);
       expect(derived.table).toBe('auto_items');
       expect(derived.idField).toBe('code');
       expect(derived.softDelete).toBe(true);
@@ -633,9 +631,9 @@ describe('Backend R1 — src/infra/repositories/postgres & Inline Raw SQL Reposi
       expect(calls[0]!.sql).not.toContain('"heavy_blob"');
       expect(calls[0]!.sql).toContain('"deleted_at" IS NULL');
 
-      expect(() => deriveTable(UserRecordModel)).toThrow(AppError);
+      expect(() => tableConfig(UserRecordModel)).toThrow(AppError);
       try {
-        deriveTable(UserRecordModel);
+        tableConfig(UserRecordModel);
       } catch (err) {
         expect(err).toMatchObject({
           status: 400,
@@ -662,13 +660,13 @@ describe('Backend R1 — src/infra/repositories/postgres & Inline Raw SQL Reposi
       }
     });
 
-    it('resolveColumn chặn trường ngoài allowlist với QUERY_FIELD_NOT_ALLOWED và sort hướng không hợp lệ', async () => {
-      const normalized = normalizeTable(USER_TABLE);
-      expect(resolveColumn('firstName', normalized)).toBe('"first_name"');
+    it('pgColumn chặn trường ngoài allowlist với QUERY_FIELD_NOT_ALLOWED và sort hướng không hợp lệ', async () => {
+      const normalized = toPgTable(USER_TABLE);
+      expect(pgColumn('firstName', normalized)).toBe('"first_name"');
       for (const badField of ['passwordHash', '$where']) {
-        expect(() => resolveColumn(badField, normalized)).toThrow(AppError);
+        expect(() => pgColumn(badField, normalized)).toThrow(AppError);
         try {
-          resolveColumn(badField, normalized);
+          pgColumn(badField, normalized);
         } catch (err) {
           expect(err).toMatchObject({
             status: 400,
@@ -694,7 +692,7 @@ describe('Backend R1 — src/infra/repositories/postgres & Inline Raw SQL Reposi
   });
 
   describe('Parameterized WHERE compiler & empty-filter safety', () => {
-    const schema = normalizeTable(USER_TABLE);
+    const schema = toPgTable(USER_TABLE);
 
     it('luôn bind $1, $2 cho mọi giá trị, không nội suy chuỗi độc hại và xử lý đủ operator', () => {
       const sqli = "'; DROP TABLE users; --";

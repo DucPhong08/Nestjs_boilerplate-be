@@ -4,7 +4,7 @@ import {
   hasMongoContext,
   REPO_DRIVERS,
   REPO_MODULE_CONFIG,
-  resolveRepoDriver,
+  getRepoDriver,
   type RepoDriver,
   type RepoModuleConfig,
 } from './common/repository';
@@ -19,7 +19,7 @@ export class DatabaseModule {
     enableRaw?: boolean;
     enableOrm?: boolean;
   }): DynamicModule {
-    const driver = resolveRepoDriver(opts?.driver);
+    const driver = getRepoDriver(opts?.driver);
     const loadRaw = opts?.enableRaw ?? bool('DB_RAW_ENABLED') ?? true;
     const loadOrm =
       opts?.enableOrm ??

@@ -4,7 +4,7 @@ import { EntitySchema, raw } from '@mikro-orm/core';
 import { AppError } from '@/common/errors/app.error';
 import { isPlainObject } from '@/common/utils';
 import {
-  collectEntityProps,
+  getEntityProps,
   getEntityMeta,
   type EntityMetaOptions,
   type EntityPropMeta,
@@ -91,7 +91,7 @@ export function likePatternToRegex(
   return new RegExp(`^${body}$`, flags);
 }
 
-function resolveOrmType(kind: PropScalarKind, prop: EntityPropMeta): string {
+function toOrmType(kind: PropScalarKind, prop: EntityPropMeta): string {
   const rawType = typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
   switch (kind) {
     case 'json':
@@ -213,7 +213,7 @@ function addSchemaProp<E>(params: {
     });
     return;
   }
-  const ormType = resolveOrmType(kind, prop);
+  const ormType = toOrmType(kind, prop);
   if (isPrimary) schema.addPrimaryKey(field as never, ormType, propOpts);
   else schema.addProperty(field as never, ormType, propOpts);
 }
@@ -244,7 +244,7 @@ export function toEntitySchema<E = unknown>(
     };
   }
 
-  const props = collectEntityProps(EntityClass);
+  const props = getEntityProps(EntityClass);
   const proto = (EntityClass.prototype ?? {}) as object;
   const ts = meta.timestamps;
   const autoUpdatedAt =

@@ -81,7 +81,7 @@ export function escapeFormula(value: unknown): unknown {
     : value;
 }
 
-export function resolveColumns(
+export function sheetColumns(
   columns: Record<string, ColumnDef | undefined> | undefined,
   mode: 'import' | 'export',
 ): ResolvedColumn[] {

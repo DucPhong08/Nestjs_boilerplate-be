@@ -9,7 +9,7 @@ import {
   type ResolvedColumn,
 } from '@/infra/excel/workbook';
 import type {
-  ImportConflictStrategy,
+  ConflictStrategy,
   ImportRow,
   ImportSummary,
   RowIssue,
@@ -73,7 +73,7 @@ function parseStrictDate(raw: unknown): Date | null {
   return Number.isNaN(iso.getTime()) ? null : iso;
 }
 
-function normalizeCellValue(
+function parseCell(
   val: unknown,
   col: ResolvedColumn,
   enumLookup?: Map<string, string>,
@@ -155,7 +155,7 @@ function enumLookups(cols: ResolvedColumn[]): Map<string, Map<string, string>> {
   return lookups;
 }
 
-function normalizeRowCells(
+function parseRowCells(
   raw: Record<string, unknown>,
   cols: ResolvedColumn[],
   enumLookups: ReadonlyMap<string, Map<string, string>>,
@@ -179,7 +179,7 @@ function normalizeRowCells(
       }
       continue;
     }
-    const res = normalizeCellValue(val, col, enumLookups.get(col.field));
+    const res = parseCell(val, col, enumLookups.get(col.field));
     if (res.error) errors.push(res.error);
     else normalized[col.field] = res.value;
   }
@@ -198,7 +198,7 @@ export function validateRows<C extends object>(
   const rows: ImportRow<C>[] = [];
 
   for (const { rowNumber, raw } of rawRows) {
-    const { normalized, errors } = normalizeRowCells(raw, cols, lookups);
+    const { normalized, errors } = parseRowCells(raw, cols, lookups);
 
     let dtoInstance = normalized as C;
     if (!errors.length && CreateDto) {
@@ -246,7 +246,7 @@ export function reconcileConflicts<E extends BaseRecord, C extends object>(
   rows: ImportRow<C>[],
   existing: ReadonlyMap<string, E>,
   keySpec: ResolvedColumn | readonly ResolvedColumn[],
-  onConflict: ImportConflictStrategy,
+  onConflict: ConflictStrategy,
 ): ImportRow<C>[] {
   const keyCols = Array.isArray(keySpec) ? keySpec : [keySpec];
   if (!keyCols.length) return rows;

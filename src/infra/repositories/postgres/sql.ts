@@ -4,19 +4,20 @@ import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { isPlainObject } from '@/common/utils';
 import {
-  collectEntityProps,
+  getEntityProps,
   getEntityMeta,
   type EntityPropMeta,
 } from '@/infra/dto/field.decorator';
 import { classifyProperty } from '@/infra/dto/mapper';
 import {
   applyExcludes,
-  attachHiddenFields,
+  hideFields,
   batchFields,
   camelToSnake,
   groupByKeys,
   hasFilter,
   hasSinglePk,
+  pageSort,
   snakeToCamel,
   withScope,
 } from '@/infra/repositories/common/helpers';
@@ -114,7 +115,7 @@ function propToPgType(
   }
 }
 
-export function deriveTable<E extends BaseRecord>(
+export function tableConfig<E extends BaseRecord>(
   entityClass: Type<E>,
   overrides?: Partial<PgTableConfig<E>>,
 ): PgTableConfig<E> {
@@ -128,7 +129,7 @@ export function deriveTable<E extends BaseRecord>(
   const timestamps = overrides?.timestamps ?? meta?.timestamps;
   const autoGenerateId = overrides?.autoGenerateId ?? meta?.autoGenerateId;
 
-  const props = collectEntityProps(entityClass);
+  const props = getEntityProps(entityClass);
   const propEntries = Object.entries(props).filter(
     (entry): entry is [string, EntityPropMeta] => Boolean(entry[1]),
   );
@@ -176,7 +177,7 @@ export function deriveTable<E extends BaseRecord>(
   };
 }
 
-export function normalizeTable<E extends BaseRecord>(
+export function toPgTable<E extends BaseRecord>(
   config: PgTableConfig<E>,
   entityClass?: Type<E>,
 ): NormalizedPgTable<E> {
@@ -259,7 +260,7 @@ export function normalizeTable<E extends BaseRecord>(
   }
 
   if (entityClass?.prototype) {
-    const props = collectEntityProps(entityClass);
+    const props = getEntityProps(entityClass);
     for (const [f, m] of Object.entries(props)) {
       if (m?.hidden && allowedFields.has(f)) hiddenFields.add(f);
     }
@@ -292,7 +293,7 @@ export function normalizeTable<E extends BaseRecord>(
   };
 }
 
-export function resolveColumn<E extends BaseRecord>(
+export function pgColumn<E extends BaseRecord>(
   field: string,
   table: NormalizedPgTable<E>,
 ): string {
@@ -319,7 +320,7 @@ export function hydratePgRow<E extends BaseRecord>(
   opts?: { entityClass?: Type<E>; lean?: boolean; customSelect?: boolean },
 ): E {
   if (table.mapper && !opts?.customSelect && !opts?.lean) {
-    return attachHiddenFields(table.mapper(row), table.hiddenFields);
+    return hideFields(table.mapper(row), table.hiddenFields);
   }
   const target = (
     !opts?.lean && opts?.entityClass?.prototype
@@ -340,7 +341,7 @@ export function hydratePgRow<E extends BaseRecord>(
     });
   }
 
-  return attachHiddenFields(target, table.hiddenFields) as E;
+  return hideFields(target, table.hiddenFields) as E;
 }
 
 const SCALAR_OPS: Record<string, string> = {
@@ -356,8 +357,8 @@ interface WhereFragment {
   parenthesized?: boolean;
 }
 
-export interface CompileWhereOptions {
-  requireNonEmptyFilter?: boolean;
+export interface WhereSqlOpts {
+  requireFilter?: boolean;
   withDeleted?: boolean;
   startIndex?: number;
 }
@@ -553,7 +554,7 @@ function compileNode<E extends BaseRecord>(
       if (comb) parts.push(comb);
       continue;
     }
-    const col = resolveColumn(key, table);
+    const col = pgColumn(key, table);
     const isDirectJson =
       table.jsonFields.has(key) &&
       isPlainObject(val) &&
@@ -579,14 +580,14 @@ function compileNode<E extends BaseRecord>(
 export function compileWhere<E extends BaseRecord>(
   where: WhereFilter<E> | undefined,
   table: NormalizedPgTable<E>,
-  opts?: CompileWhereOptions,
+  opts?: WhereSqlOpts,
 ): CompiledSql {
-  if (opts?.requireNonEmptyFilter && !hasFilter(where, table.jsonFields)) {
+  if (opts?.requireFilter && !hasFilter(where, table.jsonFields)) {
     throw AppError.badRequest('EMPTY_FILTER_FORBIDDEN');
   }
   const params: unknown[] = [];
   const userFrag = compileNode(where, table, params, opts?.startIndex ?? 1);
-  if (opts?.requireNonEmptyFilter && !userFrag) {
+  if (opts?.requireFilter && !userFrag) {
     throw AppError.badRequest('EMPTY_FILTER_FORBIDDEN');
   }
   if (!table.softDelete || opts?.withDeleted) {
@@ -608,7 +609,7 @@ export function compileSelect<E extends BaseRecord>(
 ): string {
   const base = opts?.select?.length ? opts.select : table.selectFields;
   return [...new Set([...base, ...extraFields])]
-    .map((f) => `${resolveColumn(f, table)} AS ${quoteIdent(f)}`)
+    .map((f) => `${pgColumn(f, table)} AS ${quoteIdent(f)}`)
     .join(', ');
 }
 
@@ -622,7 +623,7 @@ export function compileOrderBy<E extends BaseRecord>(
   );
   if (!entries.length) return '';
   const parts = entries.map(([field, dir]) => {
-    const col = resolveColumn(field, table);
+    const col = pgColumn(field, table);
     if (dir !== 'asc' && dir !== 'desc') {
       throw AppError.badRequest('QUERY_SORT_NOT_ALLOWED');
     }
@@ -649,13 +650,15 @@ export function compilePageSql<E extends BaseRecord>(params: {
   offset: number;
 }): CompiledSql {
   const { table, where, opts, fetchLimit, offset } = params;
-  const defaultSort = table.allowedFields.has('createdAt')
-    ? { createdAt: 'desc' as const, [table.idField]: 'asc' as const }
-    : { [table.idField]: 'asc' as const };
+  const sort = pageSort(
+    opts?.sort,
+    table.idField,
+    table.allowedFields.has('createdAt'),
+  );
   const base = compileSelectSql({
     table,
     where,
-    opts: { ...opts, sort: opts?.sort ?? defaultSort },
+    opts: { ...opts, sort },
     limit: fetchLimit,
   });
   const sqlParams = [...base.params, offset];
@@ -669,7 +672,7 @@ export async function execUpsertGroups<E extends BaseRecord>(params: {
   requestedChunk: number;
   table: NormalizedPgTable<E>;
 }): Promise<number> {
-  const groups = groupByKeys(normalizeRows(params.rows, params.table));
+  const groups = groupByKeys(stampRows(params.rows, params.table));
   let count = 0;
   for (const group of groups) {
     count += await execChunked({
@@ -683,7 +686,7 @@ export async function execUpsertGroups<E extends BaseRecord>(params: {
   return count;
 }
 
-export function normalizeRows<E extends BaseRecord>(
+export function stampRows<E extends BaseRecord>(
   rows: readonly object[],
   table: NormalizedPgTable<E>,
 ): Record<string, unknown>[] {
@@ -713,7 +716,7 @@ export function compileInsert<E extends BaseRecord>(
       params: [],
     };
   }
-  const colsSql = fields.map((f) => resolveColumn(f, table)).join(', ');
+  const colsSql = fields.map((f) => pgColumn(f, table)).join(', ');
   const params: unknown[] = [];
   const tuples = rows.map((row) => {
     const vals = fields.map((field) => {
@@ -737,7 +740,7 @@ export function compileUpsert<E extends BaseRecord>(
 ): CompiledSql {
   const fields = batchFields(rows);
   const insert = compileInsert(rows, table);
-  const conflictCols = conflictFields.map((f) => resolveColumn(f, table));
+  const conflictCols = conflictFields.map((f) => pgColumn(f, table));
   const excluded = new Set<string>([
     table.idField,
     'createdAt',
@@ -745,7 +748,7 @@ export function compileUpsert<E extends BaseRecord>(
   ]);
   const updateCols = fields
     .filter((f) => !excluded.has(f))
-    .map((f) => resolveColumn(f, table));
+    .map((f) => pgColumn(f, table));
   const conflictSql = updateCols.length
     ? `ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${updateCols.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`
     : `ON CONFLICT (${conflictCols.join(', ')}) DO NOTHING`;
@@ -816,10 +819,10 @@ export function compileUpdateSql<E extends BaseRecord>(
   for (const [f, v] of Object.entries(rec)) {
     if (v === undefined) continue;
     params.push(toColValue(f, v, table));
-    sets.push(`${resolveColumn(f, table)} = $${params.length}`);
+    sets.push(`${pgColumn(f, table)} = $${params.length}`);
   }
   const cw = compileWhere(where, table, {
-    requireNonEmptyFilter: true,
+    requireFilter: true,
     startIndex: params.length + 1,
   });
   params.push(...cw.params);
@@ -857,10 +860,10 @@ export function compileDeleteSql<E extends BaseRecord>(
     const now = new Date();
     const sets = [`${table.softDeleteSql} = $1`];
     if (table.autoUpdatedAt) {
-      sets.push(`${resolveColumn('updatedAt', table)} = $1`);
+      sets.push(`${pgColumn('updatedAt', table)} = $1`);
     }
     const cw = compileWhere(where, table, {
-      requireNonEmptyFilter: true,
+      requireFilter: true,
       withDeleted: false,
       startIndex: 2,
     });
@@ -873,7 +876,7 @@ export function compileDeleteSql<E extends BaseRecord>(
   }
 
   const cw = compileWhere(where, table, {
-    requireNonEmptyFilter: true,
+    requireFilter: true,
     withDeleted: Boolean(hard),
   });
   const sql =
@@ -896,13 +899,13 @@ export function compileRestoreSql<E extends BaseRecord>(
   const prefixParams: unknown[] = [];
   if (table.autoUpdatedAt) {
     prefixParams.push(new Date());
-    sets.push(`${resolveColumn('updatedAt', table)} = $1`);
+    sets.push(`${pgColumn('updatedAt', table)} = $1`);
   }
   const cw = compileWhere(
     withScope(base, opts?.scope, table.jsonFields),
     table,
     {
-      requireNonEmptyFilter: true,
+      requireFilter: true,
       withDeleted: true,
       startIndex: prefixParams.length + 1,
     },

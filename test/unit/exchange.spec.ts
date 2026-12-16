@@ -1,7 +1,7 @@
 import * as exceljs from 'exceljs';
 import { BaseEntity } from '@/common/entity/base.entity';
 import { Field } from '@/infra/dto/field.decorator';
-import { escapeFormula, resolveColumns } from '@/infra/excel/workbook';
+import { escapeFormula, sheetColumns } from '@/infra/excel/workbook';
 import { importTemplate, type ExchangeConfig } from '@/infra/exchange/service';
 import {
   reconcileConflicts,
@@ -70,9 +70,9 @@ const SampleMemberExchange: ExchangeConfig<SampleMember> = {
 };
 
 describe('Phase 5 — Excel & Exchange Pure Unit Specs', () => {
-  it('resolveColumns dùng chung 1 hàm cho cả import và export: ẩn sensitive khi export, ẩn example của sensitive khi import', () => {
-    const importCols = resolveColumns(SampleMemberExchange.columns, 'import');
-    const exportCols = resolveColumns(SampleMemberExchange.columns, 'export');
+  it('sheetColumns dùng chung 1 hàm cho cả import và export: ẩn sensitive khi export, ẩn example của sensitive khi import', () => {
+    const importCols = sheetColumns(SampleMemberExchange.columns, 'import');
+    const exportCols = sheetColumns(SampleMemberExchange.columns, 'export');
 
     expect(importCols.map((c) => c.field)).toEqual([
       'email',
@@ -146,7 +146,7 @@ describe('Phase 5 — Excel & Exchange Pure Unit Specs', () => {
   });
 
   it('validateAndDedupeRows + reconcileConflicts hoạt động thuần bộ nhớ với Discriminated Union', () => {
-    const cols = resolveColumns(SampleMemberExchange.columns, 'import');
+    const cols = sheetColumns(SampleMemberExchange.columns, 'import');
     const keyCols = cols.filter((c) => c.key);
     const rows = validateRows(
       [

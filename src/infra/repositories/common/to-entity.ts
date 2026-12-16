@@ -1,6 +1,6 @@
 import type { Type } from '@nestjs/common';
 import {
-  collectEntityProps,
+  getEntityProps,
   FIELD_PROPS_KEY,
   getEntityMeta,
   type EntityPropMeta,
@@ -8,7 +8,7 @@ import {
 import { classifyProperty } from '@/infra/dto/mapper';
 import {
   applyExcludes,
-  attachHiddenFields,
+  hideFields,
   camelToSnake,
   snakeToCamel,
 } from './helpers';
@@ -89,7 +89,7 @@ export function isEntityClass<T extends object = Record<string, unknown>>(
   return Boolean(protoDesc && protoDesc.writable === false);
 }
 
-function resolveCoercer(
+function fieldCoercer(
   proto: object,
   field: string,
   prop: EntityPropMeta,
@@ -126,7 +126,7 @@ function compileEntityPlan(
   if (cached) return cached;
 
   const meta = getEntityMeta(EntityClass);
-  const props = collectEntityProps(EntityClass);
+  const props = getEntityProps(EntityClass);
   const propEntries = Object.entries(props).filter(
     (entry): entry is [string, EntityPropMeta] => Boolean(entry[1]),
   );
@@ -143,7 +143,7 @@ function compileEntityPlan(
       field,
       colKey: prefix ? `${prefix}${baseCol}` : baseCol,
       aliasKey: prefix ? `${prefix}${field}` : field,
-      coercer: resolveCoercer(proto, field, prop),
+      coercer: fieldCoercer(proto, field, prop),
     });
     if (prop.hidden) hiddenFields.add(field);
   }
@@ -222,9 +222,7 @@ export function toEntity<E extends object>(
   }
 
   return (
-    plan.hiddenFields.size > 0
-      ? attachHiddenFields(out, plan.hiddenFields)
-      : out
+    plan.hiddenFields.size > 0 ? hideFields(out, plan.hiddenFields) : out
   ) as E;
 }
 

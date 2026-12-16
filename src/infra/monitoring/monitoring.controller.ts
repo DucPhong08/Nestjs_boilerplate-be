@@ -13,7 +13,7 @@ import {
   type PgPool,
 } from '@/infra/repositories/postgres/postgres.module';
 
-interface OrmConnectionHandle {
+interface OrmConnHandle {
   em: {
     getPlatform?: () => {
       usesDifferentSerializedPrimaryKey?: () => boolean;
@@ -35,9 +35,7 @@ async function checkPgPool(pool: PgPool): Promise<'up' | 'down'> {
   }
 }
 
-async function checkOrmHandle(
-  orm: OrmConnectionHandle,
-): Promise<'up' | 'down'> {
+async function checkOrmHandle(orm: OrmConnHandle): Promise<'up' | 'down'> {
   try {
     const conn = orm.em.getConnection();
     const isMongo = Boolean(
@@ -73,7 +71,7 @@ export class MonitoringController {
     @Optional() private readonly cache?: RedisCacheService,
     @Optional()
     @Inject(DB_ORMS)
-    private readonly orms?: readonly OrmConnectionHandle[],
+    private readonly orms?: readonly OrmConnHandle[],
   ) {}
 
   @Get('health')

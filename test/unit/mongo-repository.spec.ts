@@ -33,7 +33,7 @@ import {
   OrmModule,
   getMikroORMToken,
   narrowMikroEm,
-  resolveMikroEm,
+  activeEm,
   runMikroTx,
 } from '@/infra/repositories/mikro-orm/orm.module';
 import {
@@ -131,7 +131,7 @@ class NormalizedUserOrmMongoRepository extends OrmRepository<MongoUser> {
     super(em, MongoUser);
   }
 
-  protected normalizeWrite(
+  protected toWriteData(
     data: Record<string, unknown>,
     mode: 'create' | 'update',
   ): Record<string, unknown> {
@@ -1151,7 +1151,7 @@ describe('OrmRepository (MongoDriver), mikro-orm filter, tx & OrmModule', () => 
     });
   });
 
-  describe('hiddenFields, unselectedFields & normalizeWrite hook', () => {
+  describe('hiddenFields, unselectedFields & toWriteData hook', () => {
     it('ẩn hiddenFields khỏi enumerable/JSON/instanceToPlain và ẩn select: false trừ khi select tường minh', async () => {
       const normRepo = new NormalizedUserOrmMongoRepository(orm.em);
       const created = await normRepo.create({
@@ -1459,7 +1459,7 @@ describe('OrmRepository (MongoDriver), mikro-orm filter, tx & OrmModule', () => 
       expect(insertOps[0]!.session).toBe(session);
       expect(insertOps[1]!.session).toBeUndefined();
       expect(mem.ops.find((o) => o.op === 'find')?.session).toBe(session);
-      expect(resolveMikroEm(orm.em, scopeKey)).not.toBe(orm.em);
+      expect(activeEm(orm.em, scopeKey)).not.toBe(orm.em);
     });
 
     it('ném 400 INVALID_TX_HANDLE khi truyền tx không hợp lệ và vẫn endSession khi lỗi', async () => {

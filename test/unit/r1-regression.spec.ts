@@ -16,10 +16,7 @@ import {
   type PgTableConfig,
   mapRow,
 } from '@/infra/repositories/postgres/postgres.module';
-import {
-  normalizeTable,
-  compileWhere,
-} from '@/infra/repositories/postgres/sql';
+import { toPgTable, compileWhere } from '@/infra/repositories/postgres/sql';
 import {
   SessionRepository,
   type SessionWithUser,
@@ -224,7 +221,7 @@ describe('Backend R1 Regression Tests (Gate 2 Fixed Bugs)', () => {
   });
 
   describe('Bug 2: Non-plain objects & invalid scalar values rejected in compileWhere & RawRepository', () => {
-    const table = normalizeTable(PROBE_TABLE, ProbeEntity);
+    const table = toPgTable(PROBE_TABLE, ProbeEntity);
     const repo = new RawRepository(
       makeStaticPool(() => ({ rows: [], rowCount: 0 })),
       ProbeEntity,

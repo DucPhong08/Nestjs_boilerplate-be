@@ -19,9 +19,10 @@ import { PostgreSqlDriver } from '@mikro-orm/postgresql';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { bool, isProd, num, required, str } from '@/config/env';
-import { collectEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
+import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
 import { toQmarkSql } from '../common/helpers';
 import {
+  DB_CONTEXTS,
   DB_ORMS,
   entitiesOf,
   isMongoContext,
@@ -43,13 +44,13 @@ interface OrmContextDefaults {
 }
 
 const CONTEXT_DEFAULTS: Record<OrmContext, OrmContextDefaults> = {
-  main: {
+  [DB_CONTEXTS.MAIN]: {
     migrationPath: 'mikro/migrations/main',
     poolMin: 1,
     poolMax: 10,
     timezone: '+07:00',
   },
-  logs: {
+  [DB_CONTEXTS.LOGS]: {
     migrationPath: 'mikro/migrations/logs',
     poolMin: 1,
     poolMax: 10,
@@ -95,7 +96,7 @@ export function databaseOptions(name: OrmContext): Options {
           meta.primaryKeys[0] ??
           Object.keys(meta.properties).find((k) => meta.properties[k]?.primary);
         const entityClass = meta.class as Type<unknown> | undefined;
-        const entityProps = entityClass ? collectEntityProps(entityClass) : {};
+        const entityProps = entityClass ? getEntityProps(entityClass) : {};
         const entityMeta = entityClass ? getEntityMeta(entityClass) : undefined;
         for (const prop of Object.values(meta.properties)) {
           if (!prop) continue;
@@ -231,7 +232,7 @@ export function narrowMikroEm(tx?: TxHandle): EntityManager | undefined {
   return tx as EntityManager;
 }
 
-export function resolveMikroEm(
+export function activeEm(
   rootEm: EntityManager,
   scopeKey: symbol,
   tx?: TxHandle,
@@ -323,20 +324,20 @@ export class MigrationService implements OnModuleInit {
   }
 }
 
-function resolveContextName(target?: Type<unknown> | string): string {
+function toContextName(target?: Type<unknown> | string): string {
   return typeof target === 'string'
     ? target
-    : (getEntityMeta(target)?.context ?? 'main');
+    : (getEntityMeta(target)?.context ?? DB_CONTEXTS.MAIN);
 }
 
 export function getMikroORMToken(target?: Type<unknown> | string): string {
-  return getNestMikroORMToken(resolveContextName(target));
+  return getNestMikroORMToken(toContextName(target));
 }
 
 export function InjectOrm(
   target?: Type<unknown> | string,
 ): PropertyDecorator & ParameterDecorator {
-  return InjectMikroORM(resolveContextName(target));
+  return InjectMikroORM(toContextName(target));
 }
 
 const roots = ORM_CONTEXT_NAMES.map((name) =>
@@ -359,19 +360,23 @@ const ormsProvider = {
 
 const ormFactoryProvider = {
   provide: ORM_REPO_FACTORY,
-  useFactory: (mainOrm: MikroORM, logsOrm: MikroORM): RepoFactory => {
-    const orms: Record<string, MikroORM> = {
-      main: mainOrm,
-      logs: logsOrm,
-    };
+  useFactory: (...ormInstances: MikroORM[]): RepoFactory => {
+    const orms = new Map<string, MikroORM>();
+    for (let idx = 0; idx < ORM_CONTEXT_NAMES.length; idx++) {
+      const name = ORM_CONTEXT_NAMES[idx];
+      const orm = ormInstances[idx];
+      if (name && orm) orms.set(name, orm);
+    }
     return {
       create: <E extends BaseRecord>(
         entityClass: Type<E>,
         config?: Partial<RepositoryConfig<E>>,
       ) => {
         const context =
-          config?.context ?? getEntityMeta(entityClass)?.context ?? 'main';
-        const orm = orms[context];
+          config?.context ??
+          getEntityMeta(entityClass)?.context ??
+          DB_CONTEXTS.MAIN;
+        const orm = orms.get(context);
         if (!orm) {
           throw new Error(`Không tìm thấy MikroORM cho context "${context}".`);
         }
@@ -379,7 +384,7 @@ const ormFactoryProvider = {
       },
     };
   },
-  inject: [getMikroORMToken('main'), getMikroORMToken('logs')],
+  inject: ORM_CONTEXT_NAMES.map((name) => getMikroORMToken(name)),
 };
 
 @Global()

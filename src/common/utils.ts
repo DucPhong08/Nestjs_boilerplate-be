@@ -85,6 +85,6 @@ export function flattenErrors(
   return details;
 }
 
-export function normalizeEmail(email: string): string {
+export function cleanEmail(email: string): string {
   return email.trim().toLowerCase();
 }

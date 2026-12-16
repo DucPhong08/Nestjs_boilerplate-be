@@ -5,7 +5,10 @@ import { isPlainObject, readProp } from '@/common/utils';
 import {
   DEFAULT_LIMIT,
   DEFAULT_PAGE,
+  DEFAULT_SORT_FIELD,
+  DEFAULT_SORT_ORDER,
   type PageResult,
+  type QueryOptions,
   type WhereFilter,
 } from './repository';
 
@@ -37,7 +40,7 @@ export function applyExcludes(
   }
 }
 
-export function attachHiddenFields<T extends object>(
+export function hideFields<T extends object>(
   target: T,
   fields: readonly string[] | ReadonlySet<string>,
 ): T {
@@ -196,6 +199,19 @@ export function paginate(opts?: { page?: number; limit?: number }): {
   return { page, limit, offset: (page - 1) * limit };
 }
 
+export function pageSort<E extends object>(
+  sort: QueryOptions<E>['sort'] | undefined,
+  idField: keyof E & string,
+  hasCreatedAt: boolean,
+): NonNullable<QueryOptions<E>['sort']> {
+  if (sort !== undefined) return sort;
+  return (
+    hasCreatedAt
+      ? { [DEFAULT_SORT_FIELD]: DEFAULT_SORT_ORDER, [idField]: 'asc' }
+      : { [idField]: 'asc' }
+  ) as NonNullable<QueryOptions<E>['sort']>;
+}
+
 export function pageResult<E>(
   data: E[],
   total: number,
@@ -214,12 +230,13 @@ export function pageResult<E>(
       totalPages: -1,
     };
   }
+  const safeTotal = total === 0 ? 0 : Math.trunc(total);
   return {
     data: sliced,
-    total,
+    total: safeTotal,
     page: safePage,
     limit: safeLimit,
-    totalPages: Math.ceil(total / safeLimit),
+    totalPages: Math.ceil(safeTotal / safeLimit),
   };
 }
 

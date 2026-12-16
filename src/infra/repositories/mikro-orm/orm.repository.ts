@@ -12,13 +12,14 @@ import {
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { readProp } from '@/common/utils';
-import { collectEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
+import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
 import { fieldKinds } from '@/infra/dto/mapper';
 import {
-  attachHiddenFields,
+  hideFields,
   batchFields,
   hasSinglePk,
   pageResult,
+  pageSort,
   paginate,
   posInt,
   requireFilter,
@@ -52,7 +53,7 @@ import {
   getRootEmScopeKey,
   hasMikroTx,
   isMongoEm,
-  resolveMikroEm,
+  activeEm,
   runMikroTx,
 } from './orm.module';
 
@@ -72,7 +73,7 @@ export function ormMeta<E extends BaseRecord>(
   config?: Partial<RepositoryConfig<E>>,
 ): MikroRepoMeta<E> {
   const meta = getEntityMeta(entityClass);
-  const props = collectEntityProps(entityClass);
+  const props = getEntityProps(entityClass);
   const kinds = fieldKinds(entityClass);
   const hiddenFields = new Set<string>();
   const jsonFields = new Set<string>();
@@ -251,10 +252,10 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
   }
 
   protected em(tx?: TxHandle, detached?: boolean): EntityManager {
-    return resolveMikroEm(this.rootEm, this.txScopeKey, tx, detached);
+    return activeEm(this.rootEm, this.txScopeKey, tx, detached);
   }
 
-  protected normalizeWrite(
+  protected toWriteData(
     data: Record<string, unknown>,
     mode: 'create' | 'update',
   ): Record<string, unknown> {
@@ -263,7 +264,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
   }
 
   protected applyHidden<T extends object>(target: T): T {
-    return attachHiddenFields(target, this.hiddenFields);
+    return hideFields(target, this.hiddenFields);
   }
 
   protected compileWhere(
@@ -401,10 +402,11 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: QueryOptions<E>,
   ): Promise<PageResult<E>> {
     const { page, limit, offset } = paginate(opts);
-    const defaultSort = this.meta.allowedFields.has('createdAt')
-      ? { createdAt: 'desc' as const, [this.idField]: 'asc' as const }
-      : { [this.idField]: 'asc' as const };
-    const sort = opts?.sort ?? (defaultSort as QueryOptions<E>['sort']);
+    const sort = pageSort(
+      opts?.sort,
+      this.idField,
+      this.meta.allowedFields.has('createdAt'),
+    );
     const scoped = this.compileWhere(where, opts);
     const withoutTotal = opts?.withTotal === false;
     const pageOpts = this.queryOpts(
@@ -462,7 +464,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
   }
 
   async create(data: object, opts?: ActionContext<E>): Promise<E> {
-    const norm = this.normalizeWrite(data as Record<string, unknown>, 'create');
+    const norm = this.toWriteData(data as Record<string, unknown>, 'create');
     const payload = toCreateRow(norm, this.meta, new Date());
     const em = this.em(opts?.tx, opts?.detached);
     const entity = em.create<E>(this.entityClass, payload, { partial: true });
@@ -487,10 +489,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const now = new Date();
     const deletedFlags: boolean[] = [];
     const prepared = rows.map((row) => {
-      const norm = this.normalizeWrite(
-        row as Record<string, unknown>,
-        'create',
-      );
+      const norm = this.toWriteData(row as Record<string, unknown>, 'create');
       deletedFlags.push(norm.deletedAt !== undefined);
       const preparedRow = toCreateRow(norm, this.meta, now);
       if (mode === 'upsert' && conflictFields) {
@@ -590,7 +589,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: ActionContext<E>,
   ): Promise<E> {
     requireFilter(where, this.meta.jsonFields);
-    const norm = this.normalizeWrite(data as Record<string, unknown>, 'update');
+    const norm = this.toWriteData(data as Record<string, unknown>, 'update');
     const payload = toUpdateData<E>(norm, this.meta);
     const pk = singlePk(where, this.idField);
 
@@ -636,7 +635,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: ActionContext<E>,
   ): Promise<BulkResult> {
     requireFilter(where, this.meta.jsonFields);
-    const norm = this.normalizeWrite(data as Record<string, unknown>, 'update');
+    const norm = this.toWriteData(data as Record<string, unknown>, 'update');
     const count = await this.em(opts?.tx, opts?.detached).nativeUpdate(
       this.entityClass,
       this.compileWhere(where, opts),

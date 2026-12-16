@@ -42,7 +42,7 @@ import {
 import {
   applyScope,
   RequestQueryPipe,
-  resolveScopeClause,
+  scopeClause,
   SelectQueryPipe,
   type AccessPolicy,
   type ParsedQueryInput,
@@ -367,7 +367,7 @@ function scopedAction<
   config: BaseControllerConfig<E, C, U, CD, I>,
   user: AuthUser,
 ): ActionContext<E> {
-  const scope = resolveScopeClause(config.scope, user);
+  const scope = scopeClause(config.scope, user);
   return { user, ...(scope && { scope: scope as WhereFilter<E> }) };
 }
 

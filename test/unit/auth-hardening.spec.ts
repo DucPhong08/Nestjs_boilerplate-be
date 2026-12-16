@@ -909,7 +909,7 @@ describe('Auth Hardening & Basic Flow Acceptance (R1)', () => {
       ).toBe(true);
     });
 
-    it('pageResult chuẩn hóa an toàn page <= 0 và limit <= 0 / NaN / Infinity không sinh Infinity/NaN hay cắt cụt data', () => {
+    it('pageResult chuẩn hóa an toàn page <= 0 và limit <= 0 / NaN / Infinity / -0 không sinh Infinity/NaN hay cắt cụt data', () => {
       expect(pageResult(['a', 'b'], 10, 0, 0)).toEqual({
         data: ['a', 'b'],
         total: 10,
@@ -931,6 +931,37 @@ describe('Auth Hardening & Basic Flow Acceptance (R1)', () => {
         limit: 10,
         totalPages: 1,
       });
+      expect(
+        pageResult(
+          ['a', 'b'],
+          10,
+          Number.POSITIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+        ),
+      ).toEqual({
+        data: ['a', 'b'],
+        total: 10,
+        page: 1,
+        limit: 10,
+        totalPages: 1,
+      });
+      expect(
+        pageResult(
+          ['a', 'b'],
+          Number.POSITIVE_INFINITY,
+          Number.NEGATIVE_INFINITY,
+          0.5,
+        ),
+      ).toEqual({
+        data: ['a', 'b'],
+        total: -1,
+        page: 1,
+        limit: 10,
+        totalPages: -1,
+      });
+      const negZero = pageResult([], -0, 1, 10);
+      expect(Object.is(negZero.total, 0)).toBe(true);
+      expect(Object.is(negZero.totalPages, 0)).toBe(true);
       expect(pageResult(['a', 'b'], -1, 0, 0)).toEqual({
         data: ['a', 'b'],
         total: -1,

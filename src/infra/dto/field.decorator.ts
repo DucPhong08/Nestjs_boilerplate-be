@@ -5,7 +5,7 @@ import { Exclude } from 'class-transformer';
 import type { ColumnDef, ColumnType } from '@/infra/excel/workbook';
 import {
   DB_CONTEXTS,
-  registerEntityMeta,
+  setEntityMeta,
   type DbContext,
 } from '@/infra/repositories/common/repository';
 
@@ -27,7 +27,7 @@ export function EntityMeta(opts: EntityMetaOptions): ClassDecorator {
   return (target) => {
     const entityClass = target as unknown as Type<unknown>;
     Reflect.defineMetadata(ENTITY_META_KEY, opts, entityClass);
-    registerEntityMeta(entityClass, opts.context ?? DB_CONTEXTS.MAIN);
+    setEntityMeta(entityClass, opts.context ?? DB_CONTEXTS.MAIN);
   };
 }
 
@@ -85,14 +85,14 @@ export const FK_RULES = [
 ] as const;
 
 export type FieldType = (typeof FIELD_TYPES)[number];
-export type EntityReferenceKind = (typeof ENTITY_REFERENCE_KINDS)[number];
+export type EntityRefKind = (typeof ENTITY_REFERENCE_KINDS)[number];
 export type FkRule = (typeof FK_RULES)[number];
 
 export interface EntityPropMeta {
   name?: string;
   type?: unknown;
   runtimeType?: string;
-  kind?: EntityReferenceKind | (string & {});
+  kind?: EntityRefKind | (string & {});
   primary?: boolean;
   nullable?: boolean;
   optional?: boolean;
@@ -116,7 +116,7 @@ export interface EntityPropMeta {
 
 export interface FieldOptions {
   type?: FieldType;
-  kind?: EntityReferenceKind;
+  kind?: EntityRefKind;
   primary?: boolean;
   nullable?: boolean;
   optional?: boolean;
@@ -146,7 +146,7 @@ export function Field(opts: FieldOptions = {}): PropertyDecorator {
       (Reflect.getOwnMetadata(FIELD_PROPS_KEY, ctor) as
         | Record<string, EntityPropMeta>
         | undefined) ?? {};
-    const kind: EntityReferenceKind =
+    const kind: EntityRefKind =
       opts.kind ?? (opts.type === 'fk' ? 'fk' : 'scalar');
     Reflect.defineMetadata(
       FIELD_PROPS_KEY,
@@ -168,7 +168,7 @@ export function Field(opts: FieldOptions = {}): PropertyDecorator {
   };
 }
 
-export function collectEntityProps(
+export function getEntityProps(
   EntityClass: Type<unknown>,
 ): Record<string, EntityPropMeta | undefined> {
   const chain: Type<unknown>[] = [];
@@ -213,7 +213,7 @@ interface RawColumnEntry {
   opts: ExcelColumnOptions;
 }
 
-function resolveExcelColumn(
+function excelColMeta(
   key: string,
   opts: ExcelColumnOptions,
   designType: unknown,
@@ -268,8 +268,8 @@ export function getExcelColumns(
 
   const sourceEntity = getSourceEntity(DtoClass);
   const entityProps = {
-    ...(sourceEntity ? collectEntityProps(sourceEntity) : {}),
-    ...collectEntityProps(DtoClass),
+    ...(sourceEntity ? getEntityProps(sourceEntity) : {}),
+    ...getEntityProps(DtoClass),
   };
   const out: Record<string, ColumnDef> = {};
   let count = 0;
@@ -291,7 +291,7 @@ export function getExcelColumns(
           : undefined);
       out[key] = {
         ...opts,
-        ...resolveExcelColumn(key, opts, designType, entityProps[key]),
+        ...excelColMeta(key, opts, designType, entityProps[key]),
         order: opts.order ?? count++,
       };
     }

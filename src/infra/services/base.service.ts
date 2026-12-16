@@ -1,13 +1,13 @@
 import type { BaseRecord } from '@/common/entity/base.entity';
-import { AppError } from '@/common/errors/app.error';
-import type {
-  ActionContext,
-  BaseRepository,
-  BulkResult,
-  PageResult,
-  QueryOptions,
-  TxHandle,
-  WhereFilter,
+import {
+  assertFound,
+  type ActionContext,
+  type BaseRepository,
+  type BulkResult,
+  type PageResult,
+  type QueryOptions,
+  type TxHandle,
+  type WhereFilter,
 } from '@/infra/repositories/common/repository';
 
 export interface BaseServiceOptions {
@@ -36,6 +36,17 @@ export abstract class BaseService<
     return this.repo.getMany(where, opts);
   }
 
+  private async readOne(
+    fetch: (opts?: QueryOptions<E>) => Promise<E | null>,
+    opts?: QueryOptions<E>,
+  ): Promise<E | null> {
+    const code = this.options?.notFoundCode;
+    if (code && !opts?.nullable) {
+      return assertFound(await fetch({ ...opts, nullable: true }), false, code);
+    }
+    return fetch(opts);
+  }
+
   getOne(
     where: WhereFilter<E>,
     opts: QueryOptions<E> & { nullable: true },
@@ -45,16 +56,8 @@ export abstract class BaseService<
     opts?: QueryOptions<E> & { nullable?: false },
   ): Promise<E>;
   getOne(where: WhereFilter<E>, opts?: QueryOptions<E>): Promise<E | null>;
-  async getOne(
-    where: WhereFilter<E>,
-    opts?: QueryOptions<E>,
-  ): Promise<E | null> {
-    if (this.options?.notFoundCode && !opts?.nullable) {
-      const row = await this.repo.getOne(where, { ...opts, nullable: true });
-      if (!row) throw AppError.notFound(this.options.notFoundCode);
-      return row;
-    }
-    return this.repo.getOne(where, opts);
+  getOne(where: WhereFilter<E>, opts?: QueryOptions<E>): Promise<E | null> {
+    return this.readOne((o) => this.repo.getOne(where, o), opts);
   }
 
   getById(
@@ -66,13 +69,8 @@ export abstract class BaseService<
     opts?: QueryOptions<E> & { nullable?: false },
   ): Promise<E>;
   getById(id: string, opts?: QueryOptions<E>): Promise<E | null>;
-  async getById(id: string, opts?: QueryOptions<E>): Promise<E | null> {
-    if (this.options?.notFoundCode && !opts?.nullable) {
-      const row = await this.repo.getById(id, { ...opts, nullable: true });
-      if (!row) throw AppError.notFound(this.options.notFoundCode);
-      return row;
-    }
-    return this.repo.getById(id, opts);
+  getById(id: string, opts?: QueryOptions<E>): Promise<E | null> {
+    return this.readOne((o) => this.repo.getById(id, o), opts);
   }
 
   getMap(

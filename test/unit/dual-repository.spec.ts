@@ -17,7 +17,7 @@ import {
   type PgPool,
   type PgQueryResult,
 } from '@/infra/repositories/postgres/postgres.module';
-import { deriveTable } from '@/infra/repositories/postgres/sql';
+import { tableConfig } from '@/infra/repositories/postgres/sql';
 import { EntityMeta, Field } from '@/infra/dto/field.decorator';
 import {
   AbstractRepository,
@@ -28,7 +28,7 @@ import {
   isRawEnabled,
   RepositoryProvider,
   repoToken,
-  resolveRepoDriver,
+  getRepoDriver,
   ORM_REPO_FACTORY,
   RAW_REPO_FACTORY,
   REPO_DRIVERS,
@@ -121,24 +121,24 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
     process.env = { ...savedEnv };
   });
 
-  describe('1. resolveRepoDriver, RepositoryProvider (Mode A & Mode B) & fail-fast guards', () => {
-    it('resolveRepoDriver hỗ trợ raw/orm và fail-fast khi không hợp lệ; RepositoryProvider fail-fast khi thiếu factory hoặc sai driver', async () => {
+  describe('1. getRepoDriver, RepositoryProvider (Mode A & Mode B) & fail-fast guards', () => {
+    it('getRepoDriver hỗ trợ raw/orm và fail-fast khi không hợp lệ; RepositoryProvider fail-fast khi thiếu factory hoặc sai driver', async () => {
       delete process.env.DB_REPO_DRIVER;
       delete process.env.DB_RAW_ENABLED;
       delete process.env.DB_ORM_ENABLED;
 
-      expect(resolveRepoDriver()).toBe(REPO_DRIVERS.RAW);
-      expect(resolveRepoDriver(REPO_DRIVERS.ORM)).toBe(REPO_DRIVERS.ORM);
+      expect(getRepoDriver()).toBe(REPO_DRIVERS.RAW);
+      expect(getRepoDriver(REPO_DRIVERS.ORM)).toBe(REPO_DRIVERS.ORM);
       expect(isRawEnabled()).toBe(true);
       expect(isOrmEnabled()).toBe(false);
 
       process.env.DB_REPO_DRIVER = 'orm';
-      expect(resolveRepoDriver()).toBe(REPO_DRIVERS.ORM);
+      expect(getRepoDriver()).toBe(REPO_DRIVERS.ORM);
       expect(isOrmEnabled()).toBe(true);
       expect(isRawEnabled()).toBe(false);
 
       process.env.DB_REPO_DRIVER = 'prisma';
-      expect(() => resolveRepoDriver()).toThrow(/DB_REPO_DRIVER|raw|orm/i);
+      expect(() => getRepoDriver()).toThrow(/DB_REPO_DRIVER|raw|orm/i);
       expect(() =>
         RepositoryProvider(DualWidget, { driver: 'prisma' as never }),
       ).toThrow(/RepoDriver|raw|orm/i);
@@ -395,7 +395,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
       expect(entitiesOf('main')).toContain(DualWidget);
       expect(entitiesOf('logs')).toContain(DualLogItem);
 
-      const pgCfg = deriveTable(DualWidget);
+      const pgCfg = tableConfig(DualWidget);
       expect(pgCfg).toMatchObject({
         table: 'dual_widgets',
         idField: 'id',
@@ -410,7 +410,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
         heavyNotes: { column: 'heavy_notes', select: false },
       });
 
-      const logCfg = deriveTable(DualLogItem);
+      const logCfg = tableConfig(DualLogItem);
       expect(logCfg.idField).toBe('eventCode');
       expect(logCfg.softDelete).toBe(false);
 
@@ -453,7 +453,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
         label!: string;
       }
 
-      const pgCfg = deriveTable(CustomPkSoftEntity);
+      const pgCfg = tableConfig(CustomPkSoftEntity);
       expect(pgCfg.idField).toBe('code');
       expect(pgCfg.softDelete).toBe(true);
       expect(pgCfg.softDeleteColumn).toBe('removed_at');
@@ -493,7 +493,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
     });
   });
 
-  describe('4. OrmRepository parity (fork, ALS tx, INVALID_TX_HANDLE, normalizeWrite, scope, softDelete, hidden, compileDollarPlaceholders)', () => {
+  describe('4. OrmRepository parity (fork, ALS tx, INVALID_TX_HANDLE, toWriteData, scope, softDelete, hidden, compileDollarPlaceholders)', () => {
     it('thực thi đầy đủ parity behaviors trên EntityManager của MikroORM', async () => {
       const orm = await MikroORM.init({
         driver: PostgreSqlDriver,
@@ -584,7 +584,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
           constructor(em: EntityManager) {
             super(em, DualWidget);
           }
-          protected normalizeWrite(
+          protected toWriteData(
             data: Record<string, unknown>,
             mode: 'create' | 'update',
           ): Record<string, unknown> {
@@ -598,7 +598,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
         expect(repo.idField).toBe('id');
         expect(repo.supportsSoftDelete).toBe(true);
 
-        // Non-tx reads fork cleanly & apply attachHiddenFields on both lean and non-lean
+        // Non-tx reads fork cleanly & apply hideFields on both lean and non-lean
         const nonLean = await repo.getOne(
           { name: 'Widget' },
           { scope: { isActive: true }, nullable: true },
@@ -653,7 +653,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
           code: 'EMPTY_FILTER_FORBIDDEN',
         });
 
-        // normalizeWrite + updateOne + deleteMany (soft vs hard)
+        // toWriteData + updateOne + deleteMany (soft vs hard)
         await repo.updateMany({ isActive: true }, { name: '  Trimmed  ' });
         expect(nativeUpdateCalls[0]!.data).toMatchObject({ name: 'Trimmed' });
         expect(nativeUpdateCalls[0]!.where).toMatchObject({ deletedAt: null });
@@ -760,7 +760,7 @@ describe('Single-Choice Repository Architecture (raw | orm) & @EntityMeta Deriva
           return forked;
         };
 
-        // 1. UserRepository + OrmRepository<User>: normalizeWrite, failLogin, resetLogin
+        // 1. UserRepository + OrmRepository<User>: toWriteData, failLogin, resetLogin
         const userFork = makeFork();
         const userEntity = Object.assign(new User(), {
           id: 'u-1',

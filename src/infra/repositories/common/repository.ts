@@ -23,9 +23,28 @@ export const RAW_REPO_FACTORY = 'RAW_REPO_FACTORY';
 export const ORM_REPO_FACTORY = 'ORM_REPO_FACTORY';
 export const REPO_MODULE_CONFIG = Symbol('REPO_MODULE_CONFIG');
 
-export const ORM_CONTEXT_NAMES = ['main', 'logs'] as const;
+export const ORM_CONTEXT_NAMES = [DB_CONTEXTS.MAIN, DB_CONTEXTS.LOGS] as const;
 export type OrmContext = (typeof ORM_CONTEXT_NAMES)[number];
 export const DB_ORMS = Symbol('DB_ORMS');
+
+export function assertFound<E>(
+  row: E | null,
+  nullable?: false,
+  code?: string,
+): E;
+export function assertFound<E>(
+  row: E | null,
+  nullable?: boolean,
+  code?: string,
+): E | null;
+export function assertFound<E>(
+  row: E | null,
+  nullable?: boolean,
+  code = 'RECORD_NOT_FOUND',
+): E | null {
+  if (!row && !nullable) throw AppError.notFound(code);
+  return row;
+}
 
 export interface RepoModuleConfig {
   driver: RepoDriver;
@@ -257,8 +276,7 @@ export abstract class AbstractRepository<
       opts,
       'getById',
     );
-    if (!row && !opts?.nullable) throw AppError.notFound('RECORD_NOT_FOUND');
-    return row;
+    return assertFound(row, opts?.nullable);
   }
 
   getOne(
@@ -275,8 +293,7 @@ export abstract class AbstractRepository<
     opts?: QueryOptions<E>,
   ): Promise<E | null> {
     const row = await this.fetchOne(where, opts, 'getOne');
-    if (!row && !opts?.nullable) throw AppError.notFound('RECORD_NOT_FOUND');
-    return row;
+    return assertFound(row, opts?.nullable);
   }
 
   abstract getMany(
@@ -358,7 +375,7 @@ export abstract class AbstractRepository<
 
 const entityRegistry = new Map<Type<unknown>, DbContext>();
 
-export function registerEntityMeta(
+export function setEntityMeta(
   entityClass: Type<unknown>,
   context: DbContext = DB_CONTEXTS.MAIN,
 ): void {
@@ -407,7 +424,7 @@ export const InjectRepo = (
 
 export const InjectRepository = InjectRepo;
 
-export interface RepositoryProviderOptions<E extends BaseRecord> {
+export interface RepoProviderOpts<E extends BaseRecord> {
   driver?: RepoDriver;
   config?: Partial<RepositoryConfig<E>>;
 }
@@ -422,14 +439,14 @@ export function RepositoryProvider<
 ): Provider[];
 export function RepositoryProvider<E extends BaseRecord>(
   entity: Type<E>,
-  options?: RepositoryProviderOptions<E>,
+  options?: RepoProviderOpts<E>,
 ): Provider[];
 export function RepositoryProvider<
   E extends BaseRecord,
   R extends BaseRepository<E> = BaseRepository<E>,
 >(
   entity: Type<E>,
-  repoOrOpts?: Type<R> | RepositoryProviderOptions<E>,
+  repoOrOpts?: Type<R> | RepoProviderOpts<E>,
   token?: abstract new (...args: never[]) => R,
 ): Provider[] {
   const tokenName = repoToken(entity);
@@ -489,7 +506,7 @@ export function RepositoryProvider<
   ];
 }
 
-export function resolveRepoDriver(override?: RepoDriver): RepoDriver {
+export function getRepoDriver(override?: RepoDriver): RepoDriver {
   ensureEnvLoaded();
   const rawEnv = str('DB_REPO_DRIVER')?.toLowerCase();
   if (rawEnv !== undefined && !VALID_DRIVERS.has(rawEnv)) {
@@ -506,9 +523,9 @@ export function resolveRepoDriver(override?: RepoDriver): RepoDriver {
 }
 
 export function isOrmEnabled(): boolean {
-  return bool('DB_ORM_ENABLED') ?? resolveRepoDriver() === REPO_DRIVERS.ORM;
+  return bool('DB_ORM_ENABLED') ?? getRepoDriver() === REPO_DRIVERS.ORM;
 }
 
 export function isRawEnabled(): boolean {
-  return bool('DB_RAW_ENABLED') ?? resolveRepoDriver() === REPO_DRIVERS.RAW;
+  return bool('DB_RAW_ENABLED') ?? getRepoDriver() === REPO_DRIVERS.RAW;
 }

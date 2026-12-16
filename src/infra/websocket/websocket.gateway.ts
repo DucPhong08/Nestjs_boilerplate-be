@@ -13,7 +13,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import type { AuthUser } from '@/common/interfaces/auth-user';
-import { resolveCorsOrigins, type AppConfig } from '@/config/configuration';
+import { corsOrigins, type AppConfig } from '@/config/configuration';
 
 export const WS_AUTH_VERIFIER = Symbol('WS_AUTH_VERIFIER');
 
@@ -26,7 +26,7 @@ export interface WsAuthVerifier {
   authenticate(token: string): Promise<WsAuthResult>;
 }
 
-interface AuthenticatedSocket extends Socket {
+interface AuthedSocket extends Socket {
   userId?: string;
   user?: AuthUser;
 }
@@ -124,7 +124,7 @@ function packetAuth(
       origin: string | undefined,
       callback: (err: Error | null, allow?: boolean) => void,
     ) => {
-      if (isWsOriginAllowed(origin, resolveCorsOrigins())) {
+      if (isWsOriginAllowed(origin, corsOrigins())) {
         callback(null, true);
       } else {
         callback(new Error('CORS origin not allowed'), false);
@@ -157,12 +157,11 @@ export class WebsocketGateway
 
   private corsPolicy(): boolean | readonly string[] {
     return (
-      this.configService?.get<AppConfig>('app')?.corsOrigins ??
-      resolveCorsOrigins()
+      this.configService?.get<AppConfig>('app')?.corsOrigins ?? corsOrigins()
     );
   }
 
-  async handleConnection(client: AuthenticatedSocket): Promise<void> {
+  async handleConnection(client: AuthedSocket): Promise<void> {
     try {
       const { auth, headers } = client.handshake as {
         auth?: { token?: string };
@@ -237,7 +236,7 @@ export class WebsocketGateway
     }
   }
 
-  handleDisconnect(client: AuthenticatedSocket): void {
+  handleDisconnect(client: AuthedSocket): void {
     const userId = client.userId;
     if (userId) {
       const sockets = this.userSockets.get(userId);
@@ -252,7 +251,7 @@ export class WebsocketGateway
   @SubscribeMessage('message')
   onMessage(
     @MessageBody() data: unknown,
-    @ConnectedSocket() client: AuthenticatedSocket,
+    @ConnectedSocket() client: AuthedSocket,
   ): void {
     client.emit('message', { echo: data, userId: client.userId });
   }
@@ -260,7 +259,7 @@ export class WebsocketGateway
   @SubscribeMessage('join-room')
   async onJoinRoom(
     @MessageBody() room: string,
-    @ConnectedSocket() client: AuthenticatedSocket,
+    @ConnectedSocket() client: AuthedSocket,
   ): Promise<void> {
     if (!client.userId || room !== roomOf(client.userId)) {
       throw new WsException('Forbidden room');
@@ -272,7 +271,7 @@ export class WebsocketGateway
   @SubscribeMessage('leave-room')
   async onLeaveRoom(
     @MessageBody() room: string,
-    @ConnectedSocket() client: AuthenticatedSocket,
+    @ConnectedSocket() client: AuthedSocket,
   ): Promise<void> {
     if (!client.userId || room !== roomOf(client.userId)) {
       throw new WsException('Forbidden room');

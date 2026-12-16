@@ -4,10 +4,7 @@ import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import { isPlainObject } from '@/common/utils';
-import {
-  collectEntityProps,
-  getSourceEntity,
-} from '@/infra/dto/field.decorator';
+import { getEntityProps, getSourceEntity } from '@/infra/dto/field.decorator';
 import {
   conditionMeta,
   fieldKinds,
@@ -69,12 +66,12 @@ export interface ParsedQueryInput<E extends object> extends Omit<
   'withDeleted'
 > {
   hasExplicitSort: boolean;
-  requestedWithDeleted: boolean;
+  wantsDeleted: boolean;
 }
 
 export interface ParsedSelectInput<E extends object> {
   select?: (keyof E & string)[];
-  requestedWithDeleted: boolean;
+  wantsDeleted: boolean;
 }
 
 export const FILTER_OPS = [
@@ -102,7 +99,7 @@ export function escapeLike(raw: string): string {
   return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
-export function resolveScopeClause<E extends object>(
+export function scopeClause<E extends object>(
   scopeFn: ((user?: AuthUser) => WhereFilter<E>) | undefined,
   user?: AuthUser,
 ): Record<string, unknown> | null {
@@ -297,19 +294,22 @@ export function wantsDeleted(rawQuery?: Record<string, unknown>): boolean {
   );
 }
 
+export function canViewDeleted<E extends BaseRecord>(
+  wants: boolean,
+  resource: Pick<QueryParseConfig<E>, 'softDelete' | 'access'>,
+  user?: AuthUser,
+): boolean {
+  if (!wants || !resource.softDelete || !user) return false;
+  const roles = resource.access?.restore ?? [Role.ADMIN];
+  return roles.includes(user.role);
+}
+
 export function parseWithDeleted<E extends BaseRecord>(
   rawQuery: Record<string, unknown> | undefined,
   resource: Pick<QueryParseConfig<E>, 'softDelete' | 'access'>,
   user?: AuthUser,
 ): boolean {
-  const roles =
-    resource.access?.restore ?? (resource.softDelete ? [Role.ADMIN] : []);
-  return Boolean(
-    wantsDeleted(rawQuery) &&
-    resource.softDelete &&
-    user &&
-    roles.includes(user.role),
-  );
+  return canViewDeleted(wantsDeleted(rawQuery), resource, user);
 }
 
 function parseSort<E extends BaseRecord>(
@@ -319,9 +319,7 @@ function parseSort<E extends BaseRecord>(
 ): Record<string, SortOrder> {
   const sourceEntity =
     resource.entity ?? getSourceEntity(resource.dto?.condition);
-  const entityProps = sourceEntity
-    ? collectEntityProps(sourceEntity)
-    : undefined;
+  const entityProps = sourceEntity ? getEntityProps(sourceEntity) : undefined;
   const hasEntityMeta = Boolean(
     entityProps && Object.keys(entityProps).length > 0,
   );
@@ -425,7 +423,7 @@ export function parseSelectFields<E extends BaseRecord>(
   if (cfg?.selectable) {
     allowed = new Set<string>(cfg.selectable);
   } else if (sourceEntity) {
-    const props = collectEntityProps(sourceEntity);
+    const props = getEntityProps(sourceEntity);
     allowed = new Set<string>(
       Object.entries(props)
         .filter(([, prop]) => Boolean(prop) && !prop?.hidden)
@@ -490,7 +488,7 @@ export function parseQueryInput<E extends BaseRecord>(
       query.withTotal !== undefined
         ? asBool(query.withTotal, 'withTotal')
         : true,
-    requestedWithDeleted: wantsDeleted(query),
+    wantsDeleted: wantsDeleted(query),
   };
 }
 
@@ -514,15 +512,8 @@ export function applyScope<E extends BaseRecord>(
   resource: QueryParseConfig<E>,
   user?: AuthUser,
 ): ParsedQuery<E> | ScopedSelectOpts<E> {
-  const roles =
-    resource.access?.restore ?? (resource.softDelete ? [Role.ADMIN] : []);
-  const withDeleted = Boolean(
-    parsed.requestedWithDeleted &&
-    resource.softDelete &&
-    user &&
-    roles.includes(user.role),
-  );
-  const scoped = resolveScopeClause(resource.scope, user);
+  const withDeleted = canViewDeleted(parsed.wantsDeleted, resource, user);
+  const scoped = scopeClause(resource.scope, user);
   if ('where' in parsed) {
     const where: WhereFilter<E> = !scoped
       ? parsed.where
@@ -595,7 +586,7 @@ export class SelectQueryPipe<
     const select = parseSelectFields(query?.fields, this.config);
     return {
       ...(select && { select }),
-      requestedWithDeleted: wantsDeleted(query),
+      wantsDeleted: wantsDeleted(query),
     };
   }
 }

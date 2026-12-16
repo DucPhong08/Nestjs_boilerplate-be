@@ -1,6 +1,6 @@
 import {
   isOrmEnabled,
-  resolveRepoDriver,
+  getRepoDriver,
   type RepoDriver,
 } from '@/infra/repositories/common/repository';
 import {
@@ -46,15 +46,15 @@ export interface CacheConfig {
   };
 }
 
-export interface OAuthProviderConfig {
+export interface OAuthClientConfig {
   clientId: string;
   clientSecret: string;
   callbackUrl: string;
 }
 
 export interface OAuthConfig {
-  google: OAuthProviderConfig;
-  facebook: OAuthProviderConfig;
+  google: OAuthClientConfig;
+  facebook: OAuthClientConfig;
 }
 
 export interface DatabaseConfig {
@@ -70,13 +70,13 @@ export interface AppConfiguration {
   oauth: OAuthConfig;
 }
 
-const oauthProvider = (prefix: string): OAuthProviderConfig => ({
+const oauthProvider = (prefix: string): OAuthClientConfig => ({
   clientId: str(`${prefix}_CLIENT_ID`) ?? '',
   clientSecret: str(`${prefix}_CLIENT_SECRET`) ?? '',
   callbackUrl: str(`${prefix}_CALLBACK_URL`) ?? '',
 });
 
-export const resolveCorsOrigins = (): boolean | string[] => {
+export const corsOrigins = (): boolean | string[] => {
   const raw = str('CORS_ORIGINS');
   if (raw) {
     return raw
@@ -88,14 +88,14 @@ export const resolveCorsOrigins = (): boolean | string[] => {
 };
 
 export default (): AppConfiguration => {
-  const repoDriver = resolveRepoDriver();
+  const repoDriver = getRepoDriver();
   return {
     app: {
       mode: mode(),
       host: str('HOST') ?? '0.0.0.0',
       port: num('PORT') ?? 3000,
       timeout: num('REQUEST_TIMEOUT_MS') ?? 15_000,
-      corsOrigins: resolveCorsOrigins(),
+      corsOrigins: corsOrigins(),
     },
     database: {
       repoDriver,

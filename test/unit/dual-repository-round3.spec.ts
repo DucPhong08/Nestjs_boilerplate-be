@@ -15,7 +15,7 @@ import { validate } from 'class-validator';
 import { ConfigService } from '@nestjs/config';
 import { Role } from '@/common/constants';
 import { BaseEntity, type BaseRecord } from '@/common/entity/base.entity';
-import { normalizeEmail } from '@/common/utils';
+import { cleanEmail } from '@/common/utils';
 import {
   BaseController,
   type BaseControllerConfig,
@@ -275,7 +275,7 @@ describe('Round 3 Polish — BaseRepository *ById, toEntity Cache, MikroORM SQL 
     expect(JSON.parse(JSON.stringify(sess))).not.toHaveProperty(
       'refreshTokenHash',
     );
-    expect(normalizeEmail('  Admin@Example.COM ')).toBe('admin@example.com');
+    expect(cleanEmail('  Admin@Example.COM ')).toBe('admin@example.com');
   });
 
   it('RawRepository.*ById + queryMany / queryOne / queryOneOrThrow / exec tự bám ALS tx và hỗ trợ { detached: true }', async () => {

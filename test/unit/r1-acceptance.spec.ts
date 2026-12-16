@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { ConfigService } from '@nestjs/config';
 import type { JwtService } from '@nestjs/jwt';
 import { Role } from '@/common/constants';
-import { attachHiddenFields } from '@/infra/repositories/common/helpers';
+import { hideFields } from '@/infra/repositories/common/helpers';
 import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
 import {
   pgPoolConfig,
@@ -277,7 +277,7 @@ describe('Backend R1 Black-Box Acceptance & Regression Contract', () => {
   });
 
   describe('4. query.ts — queryOneOrThrow errorCode, mapRow coercion & non-enumerable toJSON()', () => {
-    it('queryOneOrThrow hỗ trợ errorCode tùy chỉnh, mapRow ép strings/booleans/null an toàn và attachHiddenFields tạo toJSON non-enumerable', async () => {
+    it('queryOneOrThrow hỗ trợ errorCode tùy chỉnh, mapRow ép strings/booleans/null an toàn và hideFields tạo toJSON non-enumerable', async () => {
       const { pool } = makeMockPool(() => ({ rows: [], rowCount: 0 }));
 
       await expect(
@@ -329,7 +329,7 @@ describe('Backend R1 Black-Box Acceptance & Regression Contract', () => {
           return { id: this.id, token: this.token, computed: true };
         },
       };
-      attachHiddenFields(baseObj, ['token']);
+      hideFields(baseObj, ['token']);
       expect(JSON.parse(JSON.stringify(baseObj))).toEqual({
         id: 'x',
         computed: true,

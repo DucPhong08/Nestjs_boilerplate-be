@@ -5,7 +5,7 @@ import { AppError, type ErrorDetail } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import { readProp } from '@/common/utils';
 import {
-  collectEntityProps,
+  getEntityProps,
   getExcelColumns,
   getSourceEntity,
 } from '@/infra/dto/field.decorator';
@@ -13,7 +13,7 @@ import {
   cellToText,
   errorBuffer,
   parseExcelBuffer,
-  resolveColumns,
+  sheetColumns,
   templateBuffer,
   writeWorkbook,
   type ColumnDef,
@@ -21,7 +21,7 @@ import {
   type ResolvedColumn,
 } from '@/infra/excel/workbook';
 import {
-  resolveScopeClause,
+  scopeClause,
   type ParsedQuery,
   type QueryParseConfig,
 } from '@/infra/query/query.pipe';
@@ -44,8 +44,7 @@ import {
 } from './row-validator';
 
 export const IMPORT_CONFLICT_STRATEGIES = ['upsert', 'skip', 'error'] as const;
-export type ImportConflictStrategy =
-  (typeof IMPORT_CONFLICT_STRATEGIES)[number];
+export type ConflictStrategy = (typeof IMPORT_CONFLICT_STRATEGIES)[number];
 
 export const IMPORT_COMMIT_MODES = ['all-or-nothing', 'partial'] as const;
 export type ImportCommitMode = (typeof IMPORT_COMMIT_MODES)[number];
@@ -90,9 +89,7 @@ export interface ImportSummary {
   willSkip: number;
 }
 
-export interface ImportValidationResult<
-  C extends object = Record<string, unknown>,
-> {
+export interface ImportCheckResult<C extends object = Record<string, unknown>> {
   summary: ImportSummary;
   rows: ImportRow<C>[];
 }
@@ -113,7 +110,7 @@ export interface ImportContext<E extends BaseRecord> {
 
 export interface ImportConfig<E extends BaseRecord, I extends object> {
   enabled?: boolean;
-  onConflict?: ImportConflictStrategy;
+  onConflict?: ConflictStrategy;
   mode?: ImportCommitMode;
   chunkSize?: number;
   validateBatch?: (
@@ -159,7 +156,7 @@ export function exportConfig(opt?: ExportOption): ExportConfig | null {
 export interface ImportPayload {
   buffer?: Buffer;
   rows?: Record<string, unknown>[];
-  onConflict?: ImportConflictStrategy;
+  onConflict?: ConflictStrategy;
   mode?: ImportCommitMode;
 }
 
@@ -181,7 +178,7 @@ function primaryField<E extends BaseRecord>(
 ): keyof E & string {
   const target = entityClass ?? getSourceEntity(dtoClass);
   if (target) {
-    const props = collectEntityProps(target);
+    const props = getEntityProps(target);
     const pk = Object.entries(props).find(([, p]) => p?.primary)?.[0];
     if (pk) return pk as keyof E & string;
   }
@@ -275,7 +272,7 @@ async function preloadExisting<E extends BaseRecord, I extends object>(params: {
 async function reconcileRows<E extends BaseRecord, I extends object>(params: {
   rows: ImportRow<I>[];
   keyCols: readonly ResolvedColumn[];
-  onConflict: ImportConflictStrategy;
+  onConflict: ConflictStrategy;
   resource: ExchangeConfig<E, I>;
   repo: BaseRepository<E>;
   user: AuthUser;
@@ -287,7 +284,7 @@ async function reconcileRows<E extends BaseRecord, I extends object>(params: {
     resource.entity ?? repo.entityClass,
     resource.dto?.import,
   );
-  const activeScope = resolveScopeClause(resource.scope, user);
+  const activeScope = scopeClause(resource.scope, user);
   const { existing, allowedIds } = await preloadExisting({
     rows,
     keyCols,
@@ -328,7 +325,7 @@ async function reconcileRows<E extends BaseRecord, I extends object>(params: {
   };
 }
 
-async function extractRawRows(
+async function toRawRows(
   payload: ImportPayload,
   cols: ResolvedColumn[],
 ): Promise<RawSheetRow[]> {
@@ -353,7 +350,7 @@ export function exchangeColumns<E extends BaseRecord, I extends object>(
   mode: 'import' | 'export',
 ): ResolvedColumn[] {
   const source = resource.columns ?? getExcelColumns(resource.dto?.import);
-  return resolveColumns(source, mode);
+  return sheetColumns(source, mode);
 }
 
 async function evaluateImport<E extends BaseRecord, I extends object>(
@@ -370,12 +367,12 @@ async function evaluateImport<E extends BaseRecord, I extends object>(
 
   const importCfg = importConfig(resource.import);
   const keyCols = cols.filter((c) => c.key);
-  const onConflict: ImportConflictStrategy =
+  const onConflict: ConflictStrategy =
     payload.onConflict ?? importCfg?.onConflict ?? 'upsert';
   const mode: ImportCommitMode =
     payload.mode ?? importCfg?.mode ?? 'all-or-nothing';
 
-  const rawRows = await extractRawRows(payload, cols);
+  const rawRows = await toRawRows(payload, cols);
   const initialRows = validateRows<I>(rawRows, cols, keyCols, ImportDto);
 
   const preloaded = await reconcileRows({
@@ -408,7 +405,7 @@ async function evaluateImport<E extends BaseRecord, I extends object>(
     }
   }
 
-  const result: ImportValidationResult<I> = {
+  const result: ImportCheckResult<I> = {
     rows,
     summary: summarizeRows(rows),
   };
@@ -426,7 +423,7 @@ export async function validateImport<E extends BaseRecord, I extends object>(
   resource: ExchangeConfig<E, I>,
   repo: BaseRepository<E>,
   user: AuthUser,
-): Promise<ImportValidationResult<I>> {
+): Promise<ImportCheckResult<I>> {
   const { result } = await evaluateImport(payload, resource, repo, user);
   return result;
 }

@@ -273,7 +273,7 @@ function httpError(err: HttpException, t: TranslateFn): ResolvedError {
   };
 }
 
-function normalizeError(err: unknown, t: TranslateFn): ResolvedError {
+function toError(err: unknown, t: TranslateFn): ResolvedError {
   if (err instanceof AppError) {
     return {
       status: err.status,
@@ -327,7 +327,7 @@ export class AppExceptionFilter implements ExceptionFilter {
     const prefix = requestId ? `[${requestId}] ` : '';
 
     if (hostType !== 'http') {
-      const { status, code, message } = normalizeError(err, (k) => k);
+      const { status, code, message } = toError(err, (k) => k);
       const nonHttpLine = `${prefix}[${hostType.toUpperCase()}] [${status}] ${code}: ${message}`;
       if (status >= 500) {
         this.logger.error(
@@ -353,7 +353,7 @@ export class AppExceptionFilter implements ExceptionFilter {
       return out !== fullKey ? out : key;
     };
 
-    const { status, code, message, details } = normalizeError(err, t);
+    const { status, code, message, details } = toError(err, t);
 
     const http = host.switchToHttp();
     const res = http.getResponse<Response | undefined>();

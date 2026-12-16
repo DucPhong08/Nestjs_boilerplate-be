@@ -34,9 +34,9 @@ import {
   validateImport,
   type ImportCommitMode,
   type ImportCommitResult,
-  type ImportConflictStrategy,
+  type ConflictStrategy,
   type ImportPayload,
-  type ImportValidationResult,
+  type ImportCheckResult,
 } from '@/infra/exchange/service';
 import {
   applyScope,
@@ -57,7 +57,7 @@ export class ImportQueryDto {
   @ApiPropertyOptional({ enum: IMPORT_CONFLICT_STRATEGIES })
   @IsOptional()
   @IsIn(IMPORT_CONFLICT_STRATEGIES)
-  onConflict?: ImportConflictStrategy;
+  onConflict?: ConflictStrategy;
 
   @ApiPropertyOptional({ enum: IMPORT_COMMIT_MODES })
   @IsOptional()
@@ -194,7 +194,7 @@ export function addExchangeRoutes<
 ): Type<{ readonly service: BaseService<E, C, U> }> {
   const slug = config.tag ?? config.entity.name.toLowerCase();
 
-  class ExchangeControllerHost extends CrudBase {
+  class ExchangeHost extends CrudBase {
     @ExchangeRoute('importTemplate', config)
     async importTemplate(@Res() res: Response): Promise<void> {
       const buf = await importTemplate(config);
@@ -207,7 +207,7 @@ export function addExchangeRoutes<
       @UploadedFile() file: UploadedBinaryFile | undefined,
       @Body() body: ImportDto,
       @Query() query: ImportQueryDto,
-    ): Promise<ImportValidationResult<I>> {
+    ): Promise<ImportCheckResult<I>> {
       const payload = toImportPayload(file, body, query);
       return validateImport(payload, config, this.service.repo, user);
     }
@@ -264,8 +264,8 @@ export function addExchangeRoutes<
     }
   }
 
-  Object.defineProperty(ExchangeControllerHost, 'name', {
+  Object.defineProperty(ExchangeHost, 'name', {
     value: `${config.entity.name}ExchangeController`,
   });
-  return ExchangeControllerHost;
+  return ExchangeHost;
 }

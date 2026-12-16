@@ -16,7 +16,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import {
-  collectEntityProps,
+  getEntityProps,
   DATE_FIELD_TYPES,
   getSourceEntity,
   NUMBER_FIELD_TYPES,
@@ -56,7 +56,7 @@ export function conditionMeta(
     | undefined;
 }
 
-function resolveEnumItems(prop?: EntityPropMeta): unknown[] | null {
+function enumItems(prop?: EntityPropMeta): unknown[] | null {
   if (!prop?.items) return null;
   if (Array.isArray(prop.items)) return [...(prop.items as unknown[])];
   if (typeof prop.items === 'function') {
@@ -81,7 +81,7 @@ export function classifyProperty(
     return 'fk';
   }
   if (prop?.kind && prop.kind !== 'scalar') return 'other';
-  if (resolveEnumItems(prop)?.length) return 'enum';
+  if (enumItems(prop)?.length) return 'enum';
 
   const raw = typeof prop?.type === 'string' ? prop.type.toLowerCase() : '';
   const rt = (prop?.runtimeType ?? '').toLowerCase();
@@ -139,7 +139,7 @@ export function fieldKinds(
   EntityClass?: Type<unknown>,
 ): Record<string, PropScalarKind> {
   if (!EntityClass) return {};
-  const props = collectEntityProps(EntityClass);
+  const props = getEntityProps(EntityClass);
   const out: Record<string, PropScalarKind> = {};
   for (const [key, prop] of Object.entries(props)) {
     if (!prop) continue;
@@ -176,7 +176,7 @@ function applyValidators(
 
   switch (classifyProperty(designType, prop)) {
     case 'enum': {
-      const items = resolveEnumItems(prop);
+      const items = enumItems(prop);
       if (items?.length) IsIn(items)(dtoProto, key);
       return;
     }
@@ -227,7 +227,7 @@ export function PickDto<T extends object, K extends keyof T & string>(
 ): Type<Pick<T, K>> {
   const Picked = PickType(EntityClass, keys);
   Reflect.defineMetadata(SOURCE_ENTITY_KEY, EntityClass, Picked);
-  const props = collectEntityProps(EntityClass);
+  const props = getEntityProps(EntityClass);
 
   for (const key of keys) {
     applyValidators(
@@ -264,7 +264,7 @@ export function OmitConditionDto<
   );
   Reflect.defineMetadata(SOURCE_ENTITY_KEY, EntityClass, ConditionClass);
   const omitted = new Set<string>(allOmitted);
-  const props = collectEntityProps(EntityClass);
+  const props = getEntityProps(EntityClass);
   const filterable: string[] = [];
   const sortable: string[] = [];
   const searchable: string[] = [];

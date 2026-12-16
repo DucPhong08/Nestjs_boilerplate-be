@@ -34,7 +34,7 @@ import {
   Field,
   getExcelColumns,
 } from '@/infra/dto/field.decorator';
-import { resolveColumns, writeWorkbook } from '@/infra/excel/workbook';
+import { sheetColumns, writeWorkbook } from '@/infra/excel/workbook';
 import {
   commitImport,
   exportToWritable,
@@ -53,7 +53,7 @@ import { camelToSnake, toQmarkSql } from '@/infra/repositories/common/helpers';
 import type { BaseRepository } from '@/infra/repositories/common/repository';
 import {
   compileInsert,
-  normalizeTable,
+  toPgTable,
   compileWhere,
 } from '@/infra/repositories/postgres/sql';
 import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
@@ -512,7 +512,7 @@ describe('Round 2 Hardening — Zero-ORM Transitive Guarantees, @Field(), Repo P
         role?: string;
       }
 
-      const norm = normalizeTable<NumericCursorRecord>({
+      const norm = toPgTable<NumericCursorRecord>({
         table: 'events',
         autoGenerateId: false,
         timestamps: false,
@@ -1055,7 +1055,7 @@ describe('Round 2 Hardening — Zero-ORM Transitive Guarantees, @Field(), Repo P
       expect(typeof ctrl.exportXlsx).toBe('function');
 
       // UTC date export khớp ngày Date.UTC(2026, 7, 15, 0, 0) bất kể múi giờ máy chủ
-      const exportCols = resolveColumns(
+      const exportCols = sheetColumns(
         getExcelColumns(ImportEnrollmentDto),
         'export',
       );
@@ -1693,7 +1693,7 @@ describe('Round 2 Hardening — Zero-ORM Transitive Guarantees, @Field(), Repo P
         autoGenerateId: false,
         columns: { sku: 'sku', version: 'version' },
       });
-      const exportCols = resolveColumns(
+      const exportCols = sheetColumns(
         getExcelColumns(ImportCodeOnlyDto),
         'export',
       );

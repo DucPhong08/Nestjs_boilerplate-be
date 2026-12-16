@@ -14,10 +14,7 @@ import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { bool, isProd, num, required, str } from '@/config/env';
 import { getEntityMeta } from '@/infra/dto/field.decorator';
-import {
-  attachHiddenFields,
-  snakeToCamel,
-} from '@/infra/repositories/common/helpers';
+import { hideFields, snakeToCamel } from '@/infra/repositories/common/helpers';
 import {
   DB_CONTEXTS,
   isMongoContext,
@@ -403,7 +400,7 @@ export function mapRow<T extends object = Record<string, unknown>>(
     else out[key] = rawVal;
   }
 
-  if (opts?.hidden) attachHiddenFields(out, opts.hidden);
+  if (opts?.hidden) hideFields(out, opts.hidden);
   return out as T;
 }
 
@@ -435,7 +432,7 @@ export async function queryOne<T = Record<string, unknown>>(
   return !first ? null : mapper ? mapper(first) : (first as T);
 }
 
-export type QueryOneOrThrowOpts<T> =
+export type QueryOrThrowOpts<T> =
   | RowMapper<T>
   | { mapRow?: RowMapper<T>; errorCode?: string };
 
@@ -443,7 +440,7 @@ export async function queryOneOrThrow<T = Record<string, unknown>>(
   executor: PgClient,
   sql: string,
   params: readonly unknown[] = [],
-  opts?: QueryOneOrThrowOpts<T>,
+  opts?: QueryOrThrowOpts<T>,
 ): Promise<T> {
   const mapper = typeof opts === 'function' ? opts : opts?.mapRow;
   const errorCode =

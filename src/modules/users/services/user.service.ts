@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { Role } from '@/common/constants';
-import { normalizeEmail } from '@/common/utils';
+import { cleanEmail } from '@/common/utils';
 import type { AuthConfig } from '@/config/configuration';
 import { num } from '@/config/env';
 import type {
@@ -41,14 +41,14 @@ export class UserService extends BaseService<
   }
 
   async create(dto: CreateUserDto, ctx?: ActionContext<User>): Promise<User> {
-    const email = normalizeEmail(dto.email);
+    const email = cleanEmail(dto.email);
     const password = await this.hash(dto.password);
     return super.create({ ...dto, email, password }, ctx);
   }
 
-  private async prepareUpdate(dto: UpdateUserDto): Promise<UpdateUserDto> {
+  private async toUpdateDto(dto: UpdateUserDto): Promise<UpdateUserDto> {
     const next: UpdateUserDto = { ...dto };
-    if (next.email) next.email = normalizeEmail(next.email);
+    if (next.email) next.email = cleanEmail(next.email);
     if (next.password) next.password = await this.hash(next.password);
     return next;
   }
@@ -58,7 +58,7 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateById(id, await this.prepareUpdate(dto), ctx);
+    return super.updateById(id, await this.toUpdateDto(dto), ctx);
   }
 
   async updateOne(
@@ -66,7 +66,7 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateOne(where, await this.prepareUpdate(dto), ctx);
+    return super.updateOne(where, await this.toUpdateDto(dto), ctx);
   }
 
   async updateMany(
@@ -74,7 +74,7 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<BulkResult> {
-    return super.updateMany(where, await this.prepareUpdate(dto), ctx);
+    return super.updateMany(where, await this.toUpdateDto(dto), ctx);
   }
 
   updateProfile(
@@ -108,7 +108,7 @@ export class UserService extends BaseService<
   ): Promise<User> {
     return this.repo.create(
       {
-        email: normalizeEmail(email),
+        email: cleanEmail(email),
         firstName: profile.firstName,
         lastName: profile.lastName,
         provider: profile.provider,
@@ -139,7 +139,7 @@ export class UserService extends BaseService<
       const hashed = await Promise.all(
         rows.slice(i, i + batchSize).map(async (row) => ({
           ...row,
-          email: normalizeEmail(row.email),
+          email: cleanEmail(row.email),
           password: await bcrypt.hash(row.password, rounds),
         })),
       );

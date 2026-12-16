@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { AppError } from '@/common/errors/app.error';
-import { normalizeEmail } from '@/common/utils';
+import { cleanEmail } from '@/common/utils';
 import { AuditLogQueueService } from '@/modules/audit-logs/services/audit-log-queue.service';
 import type { User } from '@/modules/users/entities/user.entity';
 import { UserService } from '@/modules/users/services/user.service';
@@ -57,7 +57,7 @@ export class AuthService {
   }
 
   async login(dto: LoginDto, meta?: RequestMeta): Promise<AuthResult> {
-    const email = normalizeEmail(dto.email);
+    const email = cleanEmail(dto.email);
     const user = await this.userService.getOne({ email }, { nullable: true });
 
     if (!user?.password || user.provider !== AuthProvider.LOCAL) {
@@ -166,7 +166,7 @@ export class AuthService {
     if (!profile.email) {
       throw AppError.unauthorized('error-invalid-credentials');
     }
-    const email = normalizeEmail(profile.email);
+    const email = cleanEmail(profile.email);
 
     let user = await this.userService.getOne(
       { email },

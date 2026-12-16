@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { normalizeEmail } from '@/common/utils';
+import { cleanEmail } from '@/common/utils';
 import { DB_CONTEXTS } from '@/infra/repositories/common/repository';
 import {
   InjectPgPool,
@@ -14,13 +14,13 @@ export class UserRepository extends RawRepository<User> {
     super(pool, User);
   }
 
-  protected normalizeWrite(
+  protected toWriteData(
     data: Record<string, unknown>,
     mode: 'create' | 'update',
   ): Record<string, unknown> {
     void mode;
     if (typeof data.email !== 'string') return data;
-    return { ...data, email: normalizeEmail(data.email) };
+    return { ...data, email: cleanEmail(data.email) };
   }
 
   async failLogin(

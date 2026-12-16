@@ -341,7 +341,7 @@ describe('R2 & R3 Acceptance — Lookup Consolidation, Pipes, DTOs & i18n Format
         withDeleted: 'true',
       });
       expect(parsedQuery.hasExplicitSort).toBe(true);
-      expect(parsedQuery.requestedWithDeleted).toBe(true);
+      expect(parsedQuery.wantsDeleted).toBe(true);
 
       const normalUser: AuthUser = {
         id: 'u-1',

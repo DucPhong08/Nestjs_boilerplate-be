@@ -32,7 +32,7 @@ export interface SettingRawPayload {
   body: unknown;
 }
 
-export interface SettingPayloadInput<K extends SettingKey = SettingKey> {
+export interface SettingInput<K extends SettingKey = SettingKey> {
   key: K;
   value: SettingValue<K>;
 }
@@ -47,9 +47,9 @@ export const SettingPayload = createParamDecorator(
 @Injectable()
 export class SettingValuePipe implements PipeTransform<
   SettingRawPayload,
-  Promise<SettingPayloadInput>
+  Promise<SettingInput>
 > {
-  async transform(raw: SettingRawPayload): Promise<SettingPayloadInput> {
+  async transform(raw: SettingRawPayload): Promise<SettingInput> {
     if (
       typeof raw?.key !== 'string' ||
       !Object.hasOwn(SETTING_SCHEMA, raw.key)
@@ -102,7 +102,7 @@ export class SettingController {
   })
   updateByKey(
     @Param('key') key: SettingKey,
-    @SettingPayload(SettingValuePipe) payload: SettingPayloadInput,
+    @SettingPayload(SettingValuePipe) payload: SettingInput,
   ): Promise<Setting> {
     void key;
     return this.settingService.set(payload.key, payload.value);

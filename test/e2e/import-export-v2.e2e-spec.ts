@@ -27,7 +27,7 @@ import {
 import { ExcelColumn, EntityMeta, Field } from '@/infra/dto/field.decorator';
 import type {
   ImportCommitResult,
-  ImportValidationResult,
+  ImportCheckResult,
 } from '@/infra/exchange/service';
 import {
   DB_CONTEXTS,
@@ -449,7 +449,7 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
       ],
     );
 
-    const dryRun = await uploadXlsx<ImportValidationResult>(
+    const dryRun = await uploadXlsx<ImportCheckResult>(
       '/p5-staff/import/validate',
       uploadBuf,
     );
@@ -733,7 +733,7 @@ describe('Phase 5 — Import / Export v2 Full User-Journey, Concurrency & 5,000-
     const heapBefore = process.memoryUsage().heapUsed;
 
     const tVal0 = performance.now();
-    const val5k = await apiJson<ImportValidationResult>(
+    const val5k = await apiJson<ImportCheckResult>(
       'POST',
       '/p5-staff/import/validate',
       { onConflict: 'skip', rows: rows5k },
