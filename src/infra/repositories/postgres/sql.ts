@@ -45,6 +45,9 @@ import type {
 
 const IDENT_PART_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
+// Sau khi tách dấu theo NFD, chỉ đ và Đ cần thay chữ, các dấu tiếng Việt còn lại được bỏ đi.
+const VIETNAMESE_MARKS = 'đĐ\u0300\u0301\u0302\u0303\u0306\u0309\u031B\u0323';
+
 const COERCER_BY_PG_TYPE: Partial<Record<PgColumnType, ScalarCoercer>> = {
   string: parseString,
   date: parseDate,
@@ -69,6 +72,7 @@ export interface NormalizedPgTable<E extends BaseRecord = BaseRecord> {
   fieldCoercers: ReadonlyMap<string, ScalarCoercer>;
   allowedFields: ReadonlySet<string>;
   selectFields: readonly string[];
+  accentInsensitive: ReadonlySet<string>;
   hiddenFields: ReadonlySet<string>;
   unselectedFields: ReadonlySet<string>;
   jsonFields: ReadonlySet<string>;
@@ -271,6 +275,7 @@ export function toPgTable<E extends BaseRecord>(
 
   return {
     table: config.table,
+    accentInsensitive: new Set(config.accentInsensitive),
     tableSql,
     idField,
     idColumn: fieldToColumn.get(idField) ?? camelToSnake(idField),
@@ -500,6 +505,14 @@ function compileOp<E extends BaseRecord>(
       typeof opts.val !== 'boolean'
     ) {
       throw AppError.badRequest('VALIDATION_ERROR');
+    }
+    if (opts.op === '$ilike' && table.accentInsensitive.has(opts.key)) {
+      const index = opts.start + params.length;
+      params.push(VIETNAMESE_MARKS, 'dD', String(opts.val));
+      const map = `$${index}, $${index + 1}`;
+      return {
+        sql: `translate(normalize(${opts.col}, NFD), ${map}) ILIKE translate(normalize($${index + 2}, NFD), ${map}) ESCAPE '\\'`,
+      };
     }
     const kw = opts.op === '$like' ? 'LIKE' : 'ILIKE';
     params.push(String(opts.val));

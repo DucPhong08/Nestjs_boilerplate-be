@@ -34,6 +34,8 @@ export interface QueryPolicy<E> {
   filterable?: readonly (keyof E & string)[];
   sortable?: readonly (keyof E & string)[];
   searchable?: readonly (keyof E & string)[];
+  searchWords?: boolean;
+  maxFilterValues?: number;
   selectable?: readonly (keyof E & string)[];
   defaultSort?: Partial<Record<keyof E & string, SortOrder>>;
   defaultLimit?: number;
@@ -115,8 +117,15 @@ function badQuery(code: string, field: string): never {
   throw AppError.badRequest(code, [{ field, code, message: code }]);
 }
 
-function badField(field: string, code: string, message = code): never {
-  throw AppError.badRequest('VALIDATION_ERROR', [{ field, code, message }]);
+function badField(
+  field: string,
+  code: string,
+  message = code,
+  args?: Record<string, unknown>,
+): never {
+  throw AppError.badRequest('VALIDATION_ERROR', [
+    { field, code, message, ...(args && { args }) },
+  ]);
 }
 
 function asText(raw: unknown, field: string): string {
@@ -127,13 +136,13 @@ function asText(raw: unknown, field: string): string {
   ) {
     return String(raw);
   }
-  badField(field, 'INVALID_SCALAR', `${field} phải là giá trị đơn`);
+  badField(field, 'INVALID_SCALAR');
 }
 
 function asBool(raw: unknown, field: string): boolean {
   if (raw === true || raw === 'true') return true;
   if (raw === false || raw === 'false') return false;
-  badField(field, 'INVALID_BOOLEAN', `${field} phải là boolean`);
+  badField(field, 'INVALID_BOOLEAN');
 }
 
 function asScalar(
@@ -152,7 +161,7 @@ function asScalar(
     const trimmed = str.trim();
     const n = Number(trimmed);
     if (!trimmed || !Number.isFinite(n)) {
-      badField(field, 'INVALID_NUMBER', `${field} phải là số`);
+      badField(field, 'INVALID_NUMBER');
     }
     return n;
   }
@@ -169,11 +178,9 @@ function asScalar(
 function asInt(raw: unknown, field: string, min: number, max?: number): number {
   const n = Number(asText(raw, field).trim());
   if (!Number.isInteger(n) || n < min || (max !== undefined && n > max)) {
-    const msg =
-      max !== undefined
-        ? `${field} phải trong khoảng ${min}..${max}`
-        : `${field} >= ${min}`;
-    badField(field, 'INVALID_RANGE', msg);
+    if (max === undefined)
+      badField(field, 'INVALID_RANGE', `${field} >= ${min}`);
+    badField(field, 'INVALID_RANGE', 'QUERY_VALUE_RANGE', { field, min, max });
   }
   return n;
 }
@@ -188,6 +195,7 @@ function splitValues(
   val: unknown,
   field: string,
   fieldKind?: PropScalarKind,
+  maxValues?: number,
 ): (string | number | boolean | null)[] {
   const raw = Array.isArray(val)
     ? val
@@ -195,6 +203,9 @@ function splitValues(
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+  if (maxValues && raw.length > maxValues) {
+    badField(field, 'TOO_MANY_VALUES', 'TOO_MANY_VALUES', { max: maxValues });
+  }
   return raw.map((item) => asScalar(item, field, fieldKind));
 }
 
@@ -202,7 +213,7 @@ function filterClause(
   field: string,
   op: FilterOp,
   val: unknown,
-  fieldKind?: PropScalarKind,
+  { fieldKind, maxValues }: { fieldKind?: PropScalarKind; maxValues?: number },
 ): Record<string, unknown> {
   switch (op) {
     case 'eq':
@@ -218,7 +229,9 @@ function filterClause(
       return { [field]: { [`$${op}`]: `%${escapeLike(asText(val, field))}%` } };
     case 'in':
     case 'nin':
-      return { [field]: { [`$${op}`]: splitValues(val, field, fieldKind) } };
+      return {
+        [field]: { [`$${op}`]: splitValues(val, field, fieldKind, maxValues) },
+      };
     case 'between': {
       const bounds = splitValues(val, field, fieldKind);
       if (bounds.length !== 2 || bounds[0] === null || bounds[1] === null) {
@@ -259,19 +272,28 @@ function parseConditions(
   }
 }
 
+const MAX_SEARCH_LENGTH = 200;
+const MAX_SEARCH_WORDS = 12;
+
 function parseFilterClauses(
   query: Record<string, unknown>,
   filterable: ReadonlySet<string>,
-  searchable: readonly string[],
   kinds: Readonly<Record<string, PropScalarKind>>,
+  policy: QueryPolicy<Record<string, unknown>>,
 ): Record<string, unknown>[] {
+  const { searchable = [], searchWords, maxFilterValues } = policy;
   const clauses: Record<string, unknown>[] = [];
   const pushClause = (field: string, opRaw: string, val: unknown): void => {
     checkToken(field, field);
     checkToken(opRaw, field);
     if (!OP_SET.has(opRaw)) badQuery('QUERY_OPERATOR_NOT_ALLOWED', field);
     if (!filterable.has(field)) badQuery('QUERY_FIELD_NOT_ALLOWED', field);
-    clauses.push(filterClause(field, opRaw as FilterOp, val, kinds[field]));
+    clauses.push(
+      filterClause(field, opRaw as FilterOp, val, {
+        fieldKind: kinds[field],
+        maxValues: maxFilterValues,
+      }),
+    );
   };
 
   for (const [key, val] of Object.entries(query)) {
@@ -290,10 +312,20 @@ function parseFilterClauses(
   const search = keyword?.trim();
   if (search) {
     if (!searchable.length) badQuery('QUERY_SEARCH_NOT_ALLOWED', 'q');
-    const pattern = `%${escapeLike(search)}%`;
-    clauses.push({
-      $or: searchable.map((f) => ({ [f]: { $ilike: pattern } })),
-    });
+    if (searchWords && search.length > MAX_SEARCH_LENGTH) {
+      badField('q', 'TOO_LONG', 'TOO_LONG', { max: MAX_SEARCH_LENGTH });
+    }
+    const words = searchWords ? [...new Set(search.split(/\s+/))] : [search];
+    if (words.length > MAX_SEARCH_WORDS)
+      badField('q', 'TOO_MANY_WORDS', 'TOO_MANY_WORDS', {
+        max: MAX_SEARCH_WORDS,
+      });
+    for (const word of words) {
+      const pattern = `%${escapeLike(word)}%`;
+      clauses.push({
+        $or: searchable.map((f) => ({ [f]: { $ilike: pattern } })),
+      });
+    }
   }
   return clauses;
 }
@@ -479,8 +511,8 @@ export function parseQueryInput<E extends BaseRecord>(
   const clauses = parseFilterClauses(
     query,
     new Set<string>(cfg?.filterable ?? meta?.filterable ?? []),
-    cfg?.searchable ?? meta?.searchable ?? [],
     kinds,
+    { ...cfg, searchable: cfg?.searchable ?? meta?.searchable },
   );
   const select = parseSelectFields(query.fields, resource);
   return {

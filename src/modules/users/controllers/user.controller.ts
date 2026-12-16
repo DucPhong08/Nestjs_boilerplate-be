@@ -1,4 +1,4 @@
-import { Body, Controller, Patch } from '@nestjs/common';
+import { Body, Controller, Get, Patch } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Role } from '@/common/constants';
 import { Authorize, ReqUser } from '@/common/decorators';
@@ -18,6 +18,11 @@ import { UserService } from '../services/user.service';
 export class UserController extends BaseController({
   entity: User,
   softDelete: true,
+  query: {
+    searchable: ['firstName', 'lastName', 'email'],
+    searchWords: true,
+    maxFilterValues: 500,
+  },
   dto: {
     create: CreateUserDto,
     update: UpdateUserDto,
@@ -33,6 +38,12 @@ export class UserController extends BaseController({
 }) {
   constructor(private readonly userService: UserService) {
     super(userService);
+  }
+
+  @Get('summary')
+  @Authorize(Role.ADMIN)
+  summary() {
+    return this.userService.summary();
   }
 
   @Patch('profile')

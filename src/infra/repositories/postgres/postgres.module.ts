@@ -102,6 +102,7 @@ export interface PgTableConfig<E extends BaseRecord = BaseRecord> {
   softDeleteColumn?: string;
   autoGenerateId?: boolean;
   timestamps?: boolean | PgTimestampConfig;
+  accentInsensitive?: readonly (keyof E & string)[];
   mapper?: PgRowMapper<E>;
 }
 

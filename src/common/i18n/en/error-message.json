@@ -1,4 +1,13 @@
 {
+  "INVALID_SCALAR": "Expected a single value.",
+  "INVALID_BOOLEAN": "Expected true or false.",
+  "INVALID_NUMBER": "Expected a number.",
+  "INVALID_JSON": "Invalid JSON in filter.",
+  "INVALID_FIELD": "Invalid filter field.",
+  "QUERY_VALUE_RANGE": "{field} must be between {min} and {max}.",
+  "TOO_MANY_VALUES": "Use at most {max} filter values.",
+  "TOO_LONG": "Search text cannot exceed {max} characters.",
+  "TOO_MANY_WORDS": "Search text cannot exceed {max} words.",
   "RECORD_NOT_FOUND": "Requested record not found",
   "VALIDATION_ERROR": "Invalid request payload",
   "FIELD_NOT_ALLOWED": "Field is not allowed",

@@ -2,9 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { Role } from '@/common/constants';
+import { AppError } from '@/common/errors/app.error';
 import { cleanEmail } from '@/common/utils';
 import type { AuthConfig } from '@/config/configuration';
 import { num } from '@/config/env';
+import { withScope } from '@/infra/repositories/common/helpers';
 import {
   InjectRepository,
   type ActionContext,
@@ -47,6 +49,20 @@ export class UserService extends BaseService<
     return super.create({ ...dto, email, password }, ctx);
   }
 
+  summary() {
+    return this.repo.summary();
+  }
+
+  private statusScope(dto: UpdateUserDto, ctx?: ActionContext<User>) {
+    if (dto.isActive === undefined) return ctx;
+    if (ctx?.user?.role !== Role.ADMIN) throw AppError.forbidden();
+    const scope = withScope<User>(
+      { role: Role.USER, id: { $ne: ctx.user.id } },
+      ctx.scope,
+    );
+    return { ...ctx, scope };
+  }
+
   private async toUpdateDto(dto: UpdateUserDto): Promise<UpdateUserDto> {
     const next: UpdateUserDto = { ...dto };
     if (next.email) next.email = cleanEmail(next.email);
@@ -59,7 +75,11 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateById(id, await this.toUpdateDto(dto), ctx);
+    return super.updateById(
+      id,
+      await this.toUpdateDto(dto),
+      this.statusScope(dto, ctx),
+    );
   }
 
   async updateOne(
@@ -67,7 +87,11 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateOne(where, await this.toUpdateDto(dto), ctx);
+    return super.updateOne(
+      where,
+      await this.toUpdateDto(dto),
+      this.statusScope(dto, ctx),
+    );
   }
 
   async updateMany(
@@ -75,7 +99,11 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<BulkResult> {
-    return super.updateMany(where, await this.toUpdateDto(dto), ctx);
+    return super.updateMany(
+      where,
+      await this.toUpdateDto(dto),
+      this.statusScope(dto, ctx),
+    );
   }
 
   updateProfile(

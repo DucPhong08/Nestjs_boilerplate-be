@@ -1,5 +1,11 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsBoolean,
+  IsString,
+  MaxLength,
+  MinLength,
+  ValidateIf,
+} from 'class-validator';
 import { Role } from '@/common/constants';
 import { ExcelColumn } from '@/infra/dto/field.decorator';
 import { OmitConditionDto, PartialDto, PickDto } from '@/infra/dto/mapper';
@@ -18,7 +24,12 @@ export class CreateUserDto extends PickDto(User, [
   password!: string;
 }
 
-export class UpdateUserDto extends PartialDto(CreateUserDto) {}
+export class UpdateUserDto extends PartialDto(CreateUserDto) {
+  @ApiPropertyOptional()
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  isActive?: boolean;
+}
 
 export class UpdateProfileDto extends PartialDto(
   PickDto(User, ['firstName', 'lastName', 'avatar'] as const),

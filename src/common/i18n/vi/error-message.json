@@ -1,4 +1,13 @@
 {
+  "INVALID_SCALAR": "Giá trị phải là giá trị đơn.",
+  "INVALID_BOOLEAN": "Giá trị phải là true hoặc false.",
+  "INVALID_NUMBER": "Giá trị phải là số.",
+  "INVALID_JSON": "Dữ liệu lọc không đúng định dạng JSON.",
+  "INVALID_FIELD": "Tên trường lọc không hợp lệ.",
+  "QUERY_VALUE_RANGE": "{field} phải nằm trong khoảng từ {min} đến {max}.",
+  "TOO_MANY_VALUES": "Chỉ được lọc tối đa {max} giá trị.",
+  "TOO_LONG": "Từ khóa tối đa {max} ký tự.",
+  "TOO_MANY_WORDS": "Từ khóa tối đa {max} từ.",
   "RECORD_NOT_FOUND": "Không tìm thấy bản ghi yêu cầu",
   "VALIDATION_ERROR": "Dữ liệu đầu vào không hợp lệ",
   "FIELD_NOT_ALLOWED": "Trường dữ liệu không nằm trong danh sách cho phép",
