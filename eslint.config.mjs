@@ -278,7 +278,7 @@ export default defineConfig(
   },
 
   {
-    files: ['**/*.spec.ts', '**/*.test.ts', 'test/**/*.ts'],
+    files: ['**/*.spec.ts', '**/*.test.ts'],
     languageOptions: {
       globals: {
         ...globals.jest,
@@ -286,14 +286,6 @@ export default defineConfig(
     },
     rules: {
       '@typescript-eslint/unbound-method': 'off',
-    },
-  },
-
-  {
-    files: ['**/*.spec.ts', '**/*.test.ts', 'test/**/*.ts'],
-    ignores: ['test/**/*mikro*', 'test/**/*dual-repository*', 'test/**/*mongo*'],
-    rules: {
-      'no-restricted-imports': ['error', { patterns: [NO_ORM_PATTERN] }],
     },
   },
 

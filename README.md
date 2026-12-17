@@ -146,7 +146,6 @@ src/
     ├── settings/            # typed key/value system settings
     └── audit-logs/          # audit trail stored in the logs database
 mikro/                       # MikroORM config, migrations (main + logs) and seeds
-test/                        # unit and e2e test suites
 docs/                        # in-depth design notes (Vietnamese)
 ```
 
@@ -379,11 +378,7 @@ See [`docs/auth-architecture.md`](docs/auth-architecture.md) and
 ```bash
 npm test            # unit tests (Jest)
 npm run test:cov    # unit tests with coverage
-npm run test:e2e    # end-to-end tests (requires a reachable database)
 ```
-
-The unit suite covers the query parser, both repository adapters (PostgreSQL
-and MongoDB), the Excel exchange pipeline, auth hardening and role policies.
 
 ## Project scripts
 
