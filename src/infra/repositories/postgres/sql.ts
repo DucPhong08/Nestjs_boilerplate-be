@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Type } from '@nestjs/common';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { isPlainObject } from '@/common/utils';
+import { chunk, isPlainObject } from '@/common/utils';
 import {
   getEntityProps,
   getEntityMeta,
@@ -796,8 +796,7 @@ export async function execChunked(params: {
   const maxRows = Math.max(1, Math.floor(60_000 / colCount));
   const step = Math.max(1, Math.min(params.requestedChunk, maxRows));
   let count = 0;
-  for (let i = 0; i < params.group.length; i += step) {
-    const batch = params.group.slice(i, i + step);
+  for (const batch of chunk(params.group, step)) {
     const compiled = params.compile(batch);
     const res = await params.tx.query(compiled.sql, compiled.params);
     count += res.rowCount ?? batch.length;

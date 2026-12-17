@@ -82,7 +82,7 @@ export function likePatternToRegex(
     if (!seg) continue;
     body += `(?=(.*?${seg}))\\${groupIdx++}`;
   }
-  body += `.*${segments[segments.length - 1]!}`;
+  body += `.*${segments.at(-1)!}`;
   return new RegExp(`^${body}$`, flags);
 }
 

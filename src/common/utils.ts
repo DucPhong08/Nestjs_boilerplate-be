@@ -88,3 +88,32 @@ export function flattenErrors(
 export function cleanEmail(email: string): string {
   return email.trim().toLowerCase();
 }
+
+export function chunk<T>(list: readonly T[], size: number): T[][] {
+  const step = Math.max(1, Math.trunc(size));
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += step) {
+    out.push(list.slice(i, i + step));
+  }
+  return out;
+}
+
+export async function mapLimit<T, R>(
+  list: readonly T[],
+  limit: number,
+  fn: (item: T, idx: number) => Promise<R>,
+): Promise<R[]> {
+  if (!list.length) return [];
+  const out = new Array<R>(list.length);
+  const count = Math.min(Math.max(1, Math.trunc(limit)), list.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (next < list.length) {
+        const idx = next++;
+        out[idx] = await fn(list[idx]!, idx);
+      }
+    }),
+  );
+  return out;
+}

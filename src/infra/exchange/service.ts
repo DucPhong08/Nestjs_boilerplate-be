@@ -3,7 +3,7 @@ import type { Writable } from 'stream';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError, type ErrorDetail } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
-import { readProp } from '@/common/utils';
+import { chunk, readProp } from '@/common/utils';
 import {
   getEntityProps,
   getExcelColumns,
@@ -240,8 +240,7 @@ async function reconcileRows<E extends BaseRecord, I extends object>(params: {
     items.push(...seen.values());
   }
 
-  for (let i = 0; i < items.length; i += step) {
-    const slice = items.slice(i, i + step);
+  for (const slice of chunk(items, step)) {
     const fetchLimit = Math.max(DEFAULT_MANY_LIMIT, slice.length * 4);
     const where = (
       isSingle ? { [keyField]: { $in: slice } } : { $or: slice }

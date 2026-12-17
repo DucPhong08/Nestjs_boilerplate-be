@@ -543,7 +543,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
       );
       if (!batch.length) break;
       yield batch;
-      const last = batch[batch.length - 1];
+      const last = batch.at(-1);
       if (!last || batch.length < batchSize) break;
       cursorVal = readProp(last, this.table.idField);
       if (cursorVal === undefined || cursorVal === null) break;

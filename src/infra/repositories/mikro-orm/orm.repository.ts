@@ -11,12 +11,13 @@ import {
 } from '@mikro-orm/core';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { readProp } from '@/common/utils';
+import { chunk, readProp } from '@/common/utils';
 import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
 import { fieldKinds } from '@/infra/dto/mapper';
 import {
   hideFields,
   batchFields,
+  fieldSig,
   hasSinglePk,
   pageResult,
   pageSort,
@@ -489,8 +490,8 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const chunkSize = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
 
     return this.withWriteEm(opts, async (em) => {
-      for (let i = 0; i < prepared.length; i += chunkSize) {
-        const batch = prepared.slice(i, i + chunkSize).map((item) =>
+      for (const slice of chunk(prepared, chunkSize)) {
+        const batch = slice.map((item) =>
           em.create<E>(this.entityClass, item, {
             managed: false,
             partial: true,
@@ -540,11 +541,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     for (let idx = 0; idx < prepared.length; idx++) {
       const rec = prepared[idx] as unknown as Record<string, unknown>;
       const explicitDeleted = deletedFlags[idx] ?? false;
-      const sig =
-        Object.keys(rec)
-          .filter((k) => rec[k] !== undefined)
-          .sort()
-          .join('\0') + `\0__del:${explicitDeleted ? 1 : 0}`;
+      const sig = `${fieldSig(rec)}\0__del:${explicitDeleted ? 1 : 0}`;
       let bucket = groupMap.get(sig);
       if (!bucket) {
         bucket = { explicitDeleted, rows: [] };
@@ -561,8 +558,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
         const mergeFields = batchFields(group.rows).filter(
           (f) => !excluded.has(f),
         );
-        for (let i = 0; i < group.rows.length; i += chunkSize) {
-          const slice = group.rows.slice(i, i + chunkSize);
+        for (const slice of chunk(group.rows, chunkSize)) {
           await em.upsertMany(this.entityClass, slice as EntityData<E>[], {
             batchSize: chunkSize,
             onConflictFields: conflictFields as never[],
@@ -753,7 +749,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
       if (!rows.length) break;
       const batch = rows.map((row) => this.applyHidden(row));
       yield batch;
-      const last = batch[batch.length - 1];
+      const last = batch.at(-1);
       if (!last || batch.length < batchSize) break;
       cursorVal = readProp(last, this.idField);
       if (cursorVal === undefined || cursorVal === null) break;

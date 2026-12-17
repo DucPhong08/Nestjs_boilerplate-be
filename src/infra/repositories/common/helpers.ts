@@ -297,20 +297,17 @@ export function batchFields(
   return [...fields];
 }
 
+export function fieldSig(row: Record<string, unknown>): string {
+  return Object.keys(row)
+    .filter((k) => row[k] !== undefined)
+    .sort()
+    .join('\0');
+}
+
 export function groupByKeys(
   rows: readonly Record<string, unknown>[],
 ): Record<string, unknown>[][] {
-  const groups = new Map<string, Record<string, unknown>[]>();
-  for (const row of rows) {
-    const sig = Object.keys(row)
-      .filter((k) => row[k] !== undefined)
-      .sort()
-      .join('\0');
-    let bucket = groups.get(sig);
-    if (!bucket) groups.set(sig, (bucket = []));
-    bucket.push(row);
-  }
-  return [...groups.values()];
+  return [...Map.groupBy(rows, fieldSig).values()];
 }
 
 /**

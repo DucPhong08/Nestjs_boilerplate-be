@@ -403,7 +403,7 @@ export function isMongoContext(context: string = DB_CONTEXTS.MAIN): boolean {
 }
 
 export function hasMongoContext(): boolean {
-  return DB_CONTEXT_NAMES.some((ctx) => isMongoContext(ctx));
+  return DB_CONTEXT_NAMES.some(isMongoContext);
 }
 
 const VALID_DRIVERS = new Set<string>(Object.values(REPO_DRIVERS));

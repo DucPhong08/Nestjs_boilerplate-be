@@ -348,7 +348,7 @@ const roots = ORM_CONTEXT_NAMES.map((name) =>
 const ormsProvider = {
   provide: DB_ORMS,
   useFactory: (...orms: MikroORM[]) => orms,
-  inject: ORM_CONTEXT_NAMES.map((name) => getMikroORMToken(name)),
+  inject: ORM_CONTEXT_NAMES.map(getMikroORMToken),
 };
 
 const ormFactoryProvider = {
@@ -377,7 +377,7 @@ const ormFactoryProvider = {
       },
     };
   },
-  inject: ORM_CONTEXT_NAMES.map((name) => getMikroORMToken(name)),
+  inject: ORM_CONTEXT_NAMES.map(getMikroORMToken),
 };
 
 @Global()

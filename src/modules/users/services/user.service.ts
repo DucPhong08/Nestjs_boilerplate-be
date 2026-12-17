@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { Role } from '@/common/constants';
 import { AppError } from '@/common/errors/app.error';
-import { cleanEmail } from '@/common/utils';
+import { cleanEmail, mapLimit } from '@/common/utils';
 import { DEFAULT_BCRYPT_ROUNDS, type AuthConfig } from '@/config/configuration';
 import { num } from '@/config/env';
 import { withScope } from '@/infra/repositories/common/helpers';
@@ -165,20 +165,15 @@ export class UserService extends BaseService<
     return this.repo.updateById(userId, { avatar }, ctx);
   }
 
-  static async hashImportRows(rows: ImportUserDto[]): Promise<Partial<User>[]> {
+  static hashImportRows(
+    this: void,
+    rows: ImportUserDto[],
+  ): Promise<Partial<User>[]> {
     const rounds = num('BCRYPT_ROUNDS') ?? DEFAULT_BCRYPT_ROUNDS;
-    const out: Partial<User>[] = [];
-    const batchSize = 32;
-    for (let i = 0; i < rows.length; i += batchSize) {
-      const hashed = await Promise.all(
-        rows.slice(i, i + batchSize).map(async (row) => ({
-          ...row,
-          email: cleanEmail(row.email),
-          password: await bcrypt.hash(row.password, rounds),
-        })),
-      );
-      out.push(...hashed);
-    }
-    return out;
+    return mapLimit(rows, 8, async (row) => ({
+      ...row,
+      email: cleanEmail(row.email),
+      password: await bcrypt.hash(row.password, rounds),
+    }));
   }
 }

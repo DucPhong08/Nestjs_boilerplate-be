@@ -7,12 +7,17 @@ import { BaseEntity } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { AppExceptionFilter } from '@/common/filters/exception.filter';
 import { validationPipe } from '@/common/pipes/validation.pipe';
+import { chunk, mapLimit } from '@/common/utils';
 import { Field } from '@/infra/dto/field.decorator';
 import { PickDto } from '@/infra/dto/mapper';
 import { writeWorkbook, type ResolvedColumn } from '@/infra/excel/workbook';
 import { validateRows } from '@/infra/exchange/row-validator';
 import { applyScope, parseQueryInput } from '@/infra/query/query.pipe';
-import { toQmarkSql } from '@/infra/repositories/common/helpers';
+import {
+  fieldSig,
+  groupByKeys,
+  toQmarkSql,
+} from '@/infra/repositories/common/helpers';
 import { toEntity } from '@/infra/repositories/common/to-entity';
 import {
   CreateUserDto,
@@ -488,6 +493,63 @@ describe('Clean Linear Refactor — Edge Cases & Architectural Boundaries', () =
       expect([1, 2, 3, 4].map((i) => sheet?.getRow(3).getCell(i).text)).toEqual(
         ['', 'Không', 'Quản trị', ''],
       );
+    });
+  });
+
+  describe('7. chunk, mapLimit (sliding-window pLimit) & fieldSig', () => {
+    it('chunk cắt mảng theo kích thước lô, xử lý mảng rỗng và kẹp size <= 0 về 1', () => {
+      expect(chunk([], 3)).toEqual([]);
+      expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+      expect(chunk(['a', 'b'], 0)).toEqual([['a'], ['b']]);
+    });
+
+    it('mapLimit giữ nguyên thứ tự đầu vào, không vượt quá giới hạn đồng thời và chuyển tiếp lỗi', async () => {
+      expect(await mapLimit([], 4, (x: number) => Promise.resolve(x))).toEqual(
+        [],
+      );
+
+      let active = 0;
+      let maxActive = 0;
+      const delays = [30, 5, 20, 2, 15, 1, 10];
+      const out = await mapLimit(delays, 3, async (ms, idx) => {
+        active++;
+        if (active > maxActive) maxActive = active;
+        await new Promise((r) => setTimeout(r, ms));
+        active--;
+        return `${idx}:${ms}`;
+      });
+
+      expect(maxActive).toBeLessThanOrEqual(3);
+      expect(maxActive).toBeGreaterThanOrEqual(2);
+      expect(out).toEqual([
+        '0:30',
+        '1:5',
+        '2:20',
+        '3:2',
+        '4:15',
+        '5:1',
+        '6:10',
+      ]);
+
+      await expect(
+        mapLimit([1, 2, 3], 2, (n) =>
+          n === 2
+            ? Promise.reject(new Error('boom-2'))
+            : Promise.resolve(n * 10),
+        ),
+      ).rejects.toThrow('boom-2');
+    });
+
+    it('fieldSig và groupByKeys (Map.groupBy) gom đúng nhóm khóa và bảo toàn thứ tự xuất hiện', () => {
+      expect(fieldSig({ b: 2, a: 1, c: undefined })).toBe(
+        fieldSig({ a: 9, b: 0 }),
+      );
+      expect(fieldSig({ a: null })).not.toBe(fieldSig({ a: undefined }));
+
+      const r1 = { b: 1, a: 2 };
+      const r2 = { a: 3 };
+      const r3 = { a: 4, b: 5, c: undefined };
+      expect(groupByKeys([r1, r2, r3])).toEqual([[r1, r3], [r2]]);
     });
   });
 });

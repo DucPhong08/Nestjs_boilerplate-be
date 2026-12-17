@@ -99,22 +99,19 @@ function packetAuth(
         return Promise.resolve(cached.result);
       }
     }
-    if (inFlight) return inFlight;
-
-    const req = verifier.authenticate(token).then(
-      (res) => {
+    inFlight ??= (async () => {
+      try {
+        const res = await verifier.authenticate(token);
         cached = { result: res, verifiedAt: Date.now() };
-        inFlight = undefined;
         return res;
-      },
-      (err: unknown) => {
+      } catch (err) {
         cached = undefined;
-        inFlight = undefined;
         throw err instanceof Error ? err : new Error(String(err));
-      },
-    );
-    inFlight = req;
-    return req;
+      } finally {
+        inFlight = undefined;
+      }
+    })();
+    return inFlight;
   };
 }
 
@@ -188,16 +185,15 @@ export class WebsocketGateway
       const verifyPacket = packetAuth(verifier, token, auth);
 
       client.use((_packet, next) => {
-        void verifyPacket().then(
-          ({ user }) => {
-            client.user = user;
+        void (async () => {
+          try {
+            client.user = (await verifyPacket()).user;
             next();
-          },
-          () => {
+          } catch {
             next(new Error('Unauthorized'));
             client.disconnect(true);
-          },
-        );
+          }
+        })();
       });
 
       const { user, exp } = auth;

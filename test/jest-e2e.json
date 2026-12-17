@@ -21,7 +21,7 @@
           "emitDecoratorMetadata": true,
           "experimentalDecorators": true,
           "allowJs": true,
-          "target": "ES2023",
+          "target": "ES2024",
           "skipLibCheck": true
         }
       }
