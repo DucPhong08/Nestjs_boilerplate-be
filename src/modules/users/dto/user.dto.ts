@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsString,
+  Matches,
   MaxLength,
   MinLength,
   ValidateIf,
@@ -11,12 +12,18 @@ import { ExcelColumn } from '@/infra/dto/field.decorator';
 import { OmitConditionDto, PartialDto, PickDto } from '@/infra/dto/mapper';
 import { User } from '../entities/user.entity';
 
+export const AVATAR_URL_RE =
+  /^(?:https?:\/\/[^\s/\\]\S*|\/images\/(?!\/)(?!.*\.\.)[^\\\s]+)$/i;
+
 export class CreateUserDto extends PickDto(User, [
   'email',
   'firstName',
   'lastName',
   'avatar',
 ] as const) {
+  @Matches(AVATAR_URL_RE)
+  avatar?: string | null;
+
   @ApiProperty({ minLength: 8, maxLength: 100 })
   @IsString()
   @MinLength(8)
@@ -33,7 +40,10 @@ export class UpdateUserDto extends PartialDto(CreateUserDto) {
 
 export class UpdateProfileDto extends PartialDto(
   PickDto(User, ['firstName', 'lastName', 'avatar'] as const),
-) {}
+) {
+  @Matches(AVATAR_URL_RE)
+  avatar?: string | null;
+}
 
 export class UserConditionDto extends OmitConditionDto(User, [
   'password',
@@ -75,7 +85,8 @@ export class ImportUserDto extends PickDto(User, [
   password!: string;
 
   @ExcelColumn({ label: 'Ảnh đại diện', width: 30 })
-  avatar?: string;
+  @Matches(AVATAR_URL_RE)
+  avatar?: string | null;
 
   @ExcelColumn({
     label: 'Vai trò',

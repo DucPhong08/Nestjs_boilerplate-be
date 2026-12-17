@@ -18,7 +18,7 @@ export class User extends BaseEntity {
   password?: string;
 
   @Field({ nullable: true, length: 500 })
-  avatar?: string;
+  avatar?: string | null;
 
   @Field({ type: 'enum', items: () => Role, default: Role.USER })
   role: Role = Role.USER;

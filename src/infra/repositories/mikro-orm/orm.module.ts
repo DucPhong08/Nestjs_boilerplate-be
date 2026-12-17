@@ -301,32 +301,28 @@ export class MigrationService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     await Promise.all(
-      this.orms.map((orm, idx) => {
+      this.orms.map(async (orm, idx) => {
         const name = ORM_CONTEXT_NAMES[idx];
-        return name ? this.migrate(name, orm) : Promise.resolve();
+        if (!name || orm.config.get('driver') !== PostgreSqlDriver) return;
+
+        const prefix = `DB_${name.toUpperCase()}_`;
+        if (!isProd() && bool(`${prefix}SYNC_SCHEMA`)) {
+          await orm.schema.updateSchema();
+          this.logger.warn(`[${name}] đã sync schema (không qua migration)`);
+          return;
+        }
+
+        const autoMigrate =
+          bool(`${prefix}AUTO_MIGRATE`) ?? bool('DB_AUTO_MIGRATE') ?? false;
+        if (!autoMigrate) return;
+
+        const pending = await orm.migrator.getPendingMigrations();
+        if (!pending.length) return;
+
+        await orm.migrator.up();
+        this.logger.log(`[${name}] đã chạy ${pending.length} migration`);
       }),
     );
-  }
-
-  private async migrate(name: OrmContext, orm: MikroORM): Promise<void> {
-    if (orm.config.get('driver') !== PostgreSqlDriver) return;
-
-    const prefix = `DB_${name.toUpperCase()}_`;
-    if (!isProd() && bool(`${prefix}SYNC_SCHEMA`)) {
-      await orm.schema.updateSchema();
-      this.logger.warn(`[${name}] đã sync schema (không qua migration)`);
-      return;
-    }
-
-    const autoMigrate =
-      bool(`${prefix}AUTO_MIGRATE`) ?? bool('DB_AUTO_MIGRATE') ?? false;
-    if (!autoMigrate) return;
-
-    const pending = await orm.migrator.getPendingMigrations();
-    if (!pending.length) return;
-
-    await orm.migrator.up();
-    this.logger.log(`[${name}] đã chạy ${pending.length} migration`);
   }
 }
 

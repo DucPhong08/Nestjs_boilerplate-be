@@ -1,10 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Role } from '@/common/constants';
 import { cleanEmail } from '@/common/utils';
-import {
-  DB_CONTEXTS,
-  type BaseRepository,
-} from '@/infra/repositories/common/repository';
+import { DB_CONTEXTS } from '@/infra/repositories/common/repository';
 import {
   InjectPgPool,
   type PgPool,
@@ -18,17 +15,8 @@ export interface UserSummary {
   admins: number;
 }
 
-export interface UserRepo extends BaseRepository<User> {
-  summary(): Promise<UserSummary>;
-  failLogin(
-    userId: string,
-    maxAttempts: number,
-    lockUntil: Date,
-  ): Promise<void>;
-}
-
 @Injectable()
-export class UserRepository extends RawRepository<User> implements UserRepo {
+export class UserRepository extends RawRepository<User> {
   constructor(@InjectPgPool(DB_CONTEXTS.MAIN) pool: PgPool) {
     super(pool, User, { accentInsensitive: ['firstName', 'lastName'] });
   }

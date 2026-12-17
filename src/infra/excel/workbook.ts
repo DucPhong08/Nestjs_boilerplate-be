@@ -109,39 +109,6 @@ export function sheetColumns(
     .sort((a, b) => a.order - b.order);
 }
 
-function applyEnumList(
-  cols: ResolvedColumn[],
-  dataSheet: exceljs.Worksheet,
-  enumSheet: exceljs.Worksheet,
-): void {
-  const dvContainer = readProp(dataSheet, 'dataValidations') as
-    | { model: Record<string, exceljs.DataValidation> }
-    | undefined;
-  const validations = dvContainer?.model ?? {};
-
-  let enumColIdx = 1;
-  cols.forEach((col, idx) => {
-    const options =
-      col.type === 'enum' && col.enumLabels
-        ? Object.values(col.enumLabels)
-        : col.type === 'boolean'
-          ? ['Có', 'Không']
-          : null;
-    if (!options?.length) return;
-
-    const refLetter = colLetter(enumColIdx++);
-    options.forEach((opt, rowIdx) => {
-      enumSheet.getCell(`${refLetter}${rowIdx + 1}`).value = opt;
-    });
-    const targetLetter = colLetter(idx + 1);
-    validations[`${targetLetter}2:${targetLetter}${MAX_IMPORT_ROWS + 1}`] = {
-      type: 'list',
-      allowBlank: !col.required,
-      formulae: [`'_Enums'!$${refLetter}$1:$${refLetter}$${options.length}`],
-    };
-  });
-}
-
 export async function templateBuffer(cols: ResolvedColumn[]): Promise<Buffer> {
   if (!cols.length) throw AppError.badRequest('IMPORT_COLUMNS_NOT_CONFIGURED');
 
@@ -172,7 +139,31 @@ export async function templateBuffer(cols: ResolvedColumn[]): Promise<Buffer> {
   }
   if (Object.keys(sample).length) dataSheet.addRow(sample);
 
-  applyEnumList(cols, dataSheet, enumSheet);
+  const dvContainer = readProp(dataSheet, 'dataValidations') as
+    | { model: Record<string, exceljs.DataValidation> }
+    | undefined;
+  const validations = dvContainer?.model ?? {};
+  let enumColIdx = 1;
+  cols.forEach((col, idx) => {
+    const options =
+      col.type === 'enum' && col.enumLabels
+        ? Object.values(col.enumLabels)
+        : col.type === 'boolean'
+          ? ['Có', 'Không']
+          : null;
+    if (!options?.length) return;
+
+    const refLetter = colLetter(enumColIdx++);
+    options.forEach((opt, rowIdx) => {
+      enumSheet.getCell(`${refLetter}${rowIdx + 1}`).value = opt;
+    });
+    const targetLetter = colLetter(idx + 1);
+    validations[`${targetLetter}2:${targetLetter}${MAX_IMPORT_ROWS + 1}`] = {
+      type: 'list',
+      allowBlank: !col.required,
+      formulae: [`'_Enums'!$${refLetter}$1:$${refLetter}$${options.length}`],
+    };
+  });
 
   guideSheet.columns = [
     { header: 'Tên cột', key: 'label', width: 26 },
@@ -200,26 +191,6 @@ export async function templateBuffer(cols: ResolvedColumn[]): Promise<Buffer> {
   }
 
   return Buffer.from(await wb.xlsx.writeBuffer());
-}
-
-function readSheetDataRow(
-  excelRow: exceljs.Row,
-  colIndexMap: ReadonlyMap<number, ResolvedColumn>,
-): Record<string, unknown> | null {
-  const record: Record<string, unknown> = {};
-  let hasValue = false;
-  for (const [colIdx, col] of colIndexMap.entries()) {
-    const val = unwrapCell(excelRow.getCell(colIdx).value);
-    if (
-      val !== undefined &&
-      val !== null &&
-      !(typeof val === 'string' && !val.trim())
-    ) {
-      hasValue = true;
-      record[col.field] = val;
-    }
-  }
-  return hasValue ? record : null;
 }
 
 export async function parseExcelBuffer(
@@ -274,8 +245,20 @@ export async function parseExcelBuffer(
   const out: RawSheetRow[] = [];
   sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     if (rowNumber === 1) return;
-    const record = readSheetDataRow(row, colIndexMap);
-    if (!record) return;
+    const record: Record<string, unknown> = {};
+    let hasValue = false;
+    for (const [colIdx, col] of colIndexMap.entries()) {
+      const val = unwrapCell(row.getCell(colIdx).value);
+      if (
+        val !== undefined &&
+        val !== null &&
+        !(typeof val === 'string' && !val.trim())
+      ) {
+        hasValue = true;
+        record[col.field] = val;
+      }
+    }
+    if (!hasValue) return;
     if (out.length >= MAX_IMPORT_ROWS) {
       throw AppError.badRequest('IMPORT_MAX_ROWS_EXCEEDED');
     }
@@ -332,25 +315,6 @@ export async function errorBuffer(
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-function formatExportCell(val: unknown, col: ResolvedColumn): unknown {
-  if (val === null || val === undefined) return '';
-  if (col.type === 'boolean') return val ? 'Có' : 'Không';
-  if (col.type === 'enum') {
-    const key = cellToText(val);
-    return escapeFormula(col.enumLabels?.[key] ?? key);
-  }
-  if (col.type === 'date') {
-    const d = val instanceof Date ? val : new Date(cellToText(val));
-    if (Number.isNaN(d.getTime())) return '';
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const base = `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
-    return col.format?.includes('HH:mm')
-      ? `${base} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
-      : base;
-  }
-  return escapeFormula(val);
-}
-
 export async function writeWorkbook(
   stream: Writable,
   cols: ResolvedColumn[],
@@ -370,15 +334,41 @@ export async function writeWorkbook(
   headerRow.font = { bold: true };
   headerRow.commit();
 
+  const pad = (n: number) => String(n).padStart(2, '0');
   for await (const batch of batches) {
     for (const entity of batch) {
       const rowValues: Record<string, unknown> = {};
-      for (const col of cols) {
-        rowValues[col.field] = formatExportCell(
-          readProp(entity, col.field),
-          col,
-        );
-      }
+      cols.forEach((col) => {
+        const val = readProp(entity, col.field);
+        if (val === null || val === undefined) {
+          rowValues[col.field] = '';
+          return;
+        }
+        switch (col.type) {
+          case 'boolean':
+            rowValues[col.field] = val ? 'Có' : 'Không';
+            return;
+          case 'enum': {
+            const key = cellToText(val);
+            rowValues[col.field] = escapeFormula(col.enumLabels?.[key] ?? key);
+            return;
+          }
+          case 'date': {
+            const d = val instanceof Date ? val : new Date(cellToText(val));
+            if (Number.isNaN(d.getTime())) {
+              rowValues[col.field] = '';
+              return;
+            }
+            const base = `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+            rowValues[col.field] = col.format?.includes('HH:mm')
+              ? `${base} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+              : base;
+            return;
+          }
+          default:
+            rowValues[col.field] = escapeFormula(val);
+        }
+      });
       sheet.addRow(rowValues).commit();
     }
   }

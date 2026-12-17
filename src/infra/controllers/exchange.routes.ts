@@ -32,11 +32,13 @@ import {
   importConfig,
   importTemplate,
   validateImport,
+  type ConflictStrategy,
+  type ExchangeConfig,
   type ImportCommitMode,
   type ImportCommitResult,
-  type ConflictStrategy,
-  type ImportPayload,
   type ImportCheckResult,
+  type ImportOption,
+  type ImportPayload,
 } from '@/infra/exchange/service';
 import {
   applyScope,
@@ -117,15 +119,12 @@ function sendWorkbook(res: Response, fileName: string, buf: Buffer): void {
   res.end(buf);
 }
 
-function ExchangeRoute<
-  E extends BaseRecord,
-  C extends object,
-  U extends object,
-  CD extends object,
-  I extends object,
->(
+function ExchangeRoute<E extends BaseRecord>(
   route: ExchangeRouteName,
-  config: BaseControllerConfig<E, C, U, CD, I>,
+  config: Pick<BaseControllerConfig<E>, 'access' | 'export'> & {
+    import?: ImportOption<E, never>;
+    dto?: { import?: unknown };
+  },
 ): MethodDecorator {
   const isExport = route === 'exportXlsx';
   const enabled = isExport
@@ -193,11 +192,12 @@ export function addExchangeRoutes<
   queryPipe: RequestQueryPipe<E>,
 ): Type<{ readonly service: BaseService<E, C, U> }> {
   const slug = config.tag ?? config.entity.name.toLowerCase();
+  const exchangeCfg = config as ExchangeConfig<E, I>;
 
   class ExchangeHost extends CrudBase {
     @ExchangeRoute('importTemplate', config)
     async importTemplate(@Res() res: Response): Promise<void> {
-      const buf = await importTemplate(config);
+      const buf = await importTemplate(exchangeCfg);
       sendWorkbook(res, `mau-nhap-${slug}.xlsx`, buf);
     }
 
@@ -209,7 +209,7 @@ export function addExchangeRoutes<
       @Query() query: ImportQueryDto,
     ): Promise<ImportCheckResult<I>> {
       const payload = toImportPayload(file, body, query);
-      return validateImport(payload, config, this.service.repo, user);
+      return validateImport(payload, exchangeCfg, this.service.repo, user);
     }
 
     @ExchangeRoute('importErrors', config)
@@ -223,7 +223,7 @@ export function addExchangeRoutes<
         ?.user as AuthUser;
       const buf = await errorWorkbook(
         toImportPayload(file, body, query),
-        config,
+        exchangeCfg,
         this.service.repo,
         user,
       );
@@ -238,7 +238,7 @@ export function addExchangeRoutes<
       @Query() query: ImportQueryDto,
     ): Promise<ImportCommitResult> {
       const payload = toImportPayload(file, body, query);
-      return commitImport(payload, config, this.service.repo, user);
+      return commitImport(payload, exchangeCfg, this.service.repo, user);
     }
 
     @ExchangeRoute('exportXlsx', config)
@@ -247,7 +247,7 @@ export function addExchangeRoutes<
       @Query(queryPipe) parsed: ParsedQueryInput<E>,
       @Res() res: Response,
     ): Promise<void> {
-      const cols = exchangeColumns(config, 'export');
+      const cols = exchangeColumns(exchangeCfg, 'export');
       if (!cols.length) {
         throw AppError.badRequest('EXPORT_COLUMNS_NOT_CONFIGURED');
       }
@@ -258,7 +258,7 @@ export function addExchangeRoutes<
         stream: res,
         cols,
         query,
-        resource: config,
+        resource: exchangeCfg,
         repo: this.service.repo,
       });
     }

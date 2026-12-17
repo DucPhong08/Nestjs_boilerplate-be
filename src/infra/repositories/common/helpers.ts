@@ -313,42 +313,6 @@ export function groupByKeys(
   return [...groups.values()];
 }
 
-function skipSqlLiteral(sql: string, idx: number): number | null {
-  const ch = sql[idx];
-  const next = sql[idx + 1];
-  if (ch === "'" || ch === '"') {
-    const prev = idx > 0 ? sql[idx - 1] : '';
-    const allowBackslash =
-      ch === "'" &&
-      (prev === 'E' || prev === 'e') &&
-      (idx === 1 || !/[a-zA-Z0-9_]/.test(sql[idx - 2] ?? ''));
-    let cur = idx + 1;
-    while (cur < sql.length) {
-      if (allowBackslash && sql[cur] === '\\') cur += 2;
-      else if (sql[cur] === ch && sql[cur + 1] === ch) cur += 2;
-      else if (sql[cur] === ch) return cur + 1;
-      else cur++;
-    }
-    return sql.length;
-  }
-  if (ch === '-' && next === '-') {
-    const nl = sql.indexOf('\n', idx + 2);
-    return nl === -1 ? sql.length : nl + 1;
-  }
-  if (ch === '/' && next === '*') {
-    const end = sql.indexOf('*/', idx + 2);
-    return end === -1 ? sql.length : end + 2;
-  }
-  if (ch === '$') {
-    const tag = /^\$[a-zA-Z_][a-zA-Z0-9_]*\$|^\$\$/.exec(sql.slice(idx));
-    if (tag) {
-      const end = sql.indexOf(tag[0], idx + tag[0].length);
-      return end === -1 ? sql.length : end + tag[0].length;
-    }
-  }
-  return null;
-}
-
 /**
  * Chuyển đổi placeholder chuẩn $1..$n sang ? cho các SQL driver dùng dấu hỏi chấm,
  * bỏ qua chuỗi nháy đơn/kép, dollar-quote và comment; giữ nguyên truy vấn dùng ? sẵn.
@@ -363,13 +327,52 @@ export function toQmarkSql(
   let i = 0;
 
   while (i < sql.length) {
-    const jumped = skipSqlLiteral(sql, i);
-    if (jumped !== null) {
-      outSql += sql.slice(i, jumped);
-      i = jumped;
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (ch === "'" || ch === '"') {
+      const prev = i > 0 ? sql[i - 1] : '';
+      const allowEscape =
+        ch === "'" &&
+        (prev === 'E' || prev === 'e') &&
+        (i === 1 || !/[a-zA-Z0-9_]/.test(sql[i - 2] ?? ''));
+      const re =
+        ch === '"'
+          ? /^"(?:""|[^"])*(?:"|$)/
+          : allowEscape
+            ? /^'(?:\\[\s\S]|''|[^'\\])*(?:'|\\?$)/
+            : /^'(?:''|[^'])*(?:'|$)/;
+      const lit = re.exec(sql.slice(i))?.[0] ?? ch;
+      outSql += lit;
+      i += lit.length;
       continue;
     }
-    const match = sql[i] === '$' ? /^\$([1-9]\d*)/.exec(sql.slice(i)) : null;
+    if (ch === '-' && next === '-') {
+      const nl = sql.indexOf('\n', i + 2);
+      const end = nl === -1 ? sql.length : nl + 1;
+      outSql += sql.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const close = sql.indexOf('*/', i + 2);
+      const end = close === -1 ? sql.length : close + 2;
+      outSql += sql.slice(i, end);
+      i = end;
+      continue;
+    }
+    const tag =
+      ch === '$'
+        ? /^\$[a-zA-Z_][a-zA-Z0-9_]*\$|^\$\$/.exec(sql.slice(i))
+        : null;
+    if (tag) {
+      const close = sql.indexOf(tag[0], i + tag[0].length);
+      const end = close === -1 ? sql.length : close + tag[0].length;
+      outSql += sql.slice(i, end);
+      i = end;
+      continue;
+    }
+    const match = ch === '$' ? /^\$([1-9]\d*)/.exec(sql.slice(i)) : null;
     if (match?.[1]) {
       const paramIdx = Number(match[1]);
       if (paramIdx > params.length) {
@@ -381,17 +384,17 @@ export function toQmarkSql(
       i += match[0].length;
       continue;
     }
-    if (sql[i] === '\\' && sql[i + 1] === '?') {
+    if (ch === '\\' && next === '?') {
       outSql += '\\?';
       i += 2;
       continue;
     }
-    if (sql[i] === '?') {
+    if (ch === '?') {
       outSql += '\\?';
       i++;
       continue;
     }
-    outSql += sql[i];
+    outSql += ch;
     i++;
   }
 

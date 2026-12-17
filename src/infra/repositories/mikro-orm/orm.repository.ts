@@ -472,18 +472,45 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     return this.applyHidden(entity);
   }
 
-  private async writeBatch(
+  async insertMany(
     rows: object[],
-    mode: 'insert' | 'upsert',
     opts?: ActionContext<E>,
-    conflictFields?: (keyof E & string)[],
   ): Promise<BulkResult> {
-    if (mode === 'upsert') {
-      if (!conflictFields?.length) {
-        throw AppError.badRequest('UPSERT_CONFLICT_FIELDS_REQUIRED');
+    if (!rows.length) return { count: 0 };
+
+    const now = new Date();
+    const prepared = rows.map((row) =>
+      toCreateRow(
+        this.toWriteData(row as Record<string, unknown>, 'create'),
+        this.meta,
+        now,
+      ),
+    );
+    const chunkSize = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
+
+    return this.withWriteEm(opts, async (em) => {
+      for (let i = 0; i < prepared.length; i += chunkSize) {
+        const batch = prepared.slice(i, i + chunkSize).map((item) =>
+          em.create<E>(this.entityClass, item, {
+            managed: false,
+            partial: true,
+          }),
+        );
+        await em.insertMany(this.entityClass, batch);
       }
-      assertFields(conflictFields, this.meta.allowedFields);
+      return { count: prepared.length };
+    });
+  }
+
+  async upsertMany(
+    rows: object[],
+    conflictFields: (keyof E & string)[],
+    opts?: ActionContext<E>,
+  ): Promise<BulkResult> {
+    if (!conflictFields.length) {
+      throw AppError.badRequest('UPSERT_CONFLICT_FIELDS_REQUIRED');
     }
+    assertFields(conflictFields, this.meta.allowedFields);
     if (!rows.length) return { count: 0 };
 
     const now = new Date();
@@ -492,57 +519,41 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
       const norm = this.toWriteData(row as Record<string, unknown>, 'create');
       deletedFlags.push(norm.deletedAt !== undefined);
       const preparedRow = toCreateRow(norm, this.meta, now);
-      if (mode === 'upsert' && conflictFields) {
-        for (const field of conflictFields) {
-          if ((preparedRow as Record<string, unknown>)[field] === undefined) {
-            throw AppError.badRequest('VALIDATION_ERROR');
-          }
+      for (const field of conflictFields) {
+        if ((preparedRow as Record<string, unknown>)[field] === undefined) {
+          throw AppError.badRequest('VALIDATION_ERROR');
         }
       }
       return preparedRow;
     });
+
     const chunkSize = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
-
-    const execBatch = async (em: EntityManager): Promise<BulkResult> => {
-      if (mode === 'insert') {
-        for (let i = 0; i < prepared.length; i += chunkSize) {
-          const batch = prepared.slice(i, i + chunkSize).map((item) =>
-            em.create<E>(this.entityClass, item, {
-              managed: false,
-              partial: true,
-            }),
-          );
-          await em.insertMany(this.entityClass, batch);
-        }
-        return { count: prepared.length };
+    const baseExcluded = new Set<string>([
+      this.idField,
+      'createdAt',
+      ...conflictFields,
+    ]);
+    const groupMap = new Map<
+      string,
+      { explicitDeleted: boolean; rows: Record<string, unknown>[] }
+    >();
+    for (let idx = 0; idx < prepared.length; idx++) {
+      const rec = prepared[idx] as unknown as Record<string, unknown>;
+      const explicitDeleted = deletedFlags[idx] ?? false;
+      const sig =
+        Object.keys(rec)
+          .filter((k) => rec[k] !== undefined)
+          .sort()
+          .join('\0') + `\0__del:${explicitDeleted ? 1 : 0}`;
+      let bucket = groupMap.get(sig);
+      if (!bucket) {
+        bucket = { explicitDeleted, rows: [] };
+        groupMap.set(sig, bucket);
       }
+      bucket.rows.push(rec);
+    }
 
-      const keys = conflictFields ?? [];
-      const baseExcluded = new Set<string>([
-        this.idField,
-        'createdAt',
-        ...keys,
-      ]);
-      const groupMap = new Map<
-        string,
-        { explicitDeleted: boolean; rows: Record<string, unknown>[] }
-      >();
-      for (let idx = 0; idx < prepared.length; idx++) {
-        const rec = prepared[idx] as unknown as Record<string, unknown>;
-        const explicitDeleted = deletedFlags[idx] ?? false;
-        const sig =
-          Object.keys(rec)
-            .filter((k) => rec[k] !== undefined)
-            .sort()
-            .join('\0') + `\0__del:${explicitDeleted ? 1 : 0}`;
-        let bucket = groupMap.get(sig);
-        if (!bucket) {
-          bucket = { explicitDeleted, rows: [] };
-          groupMap.set(sig, bucket);
-        }
-        bucket.rows.push(rec);
-      }
-
+    return this.withWriteEm(opts, async (em) => {
       for (const group of groupMap.values()) {
         const excluded = new Set(baseExcluded);
         // Tránh phục hồi bản ghi đã xóa mềm khi toCreateRow tự điền deletedAt: null lúc insert
@@ -554,7 +565,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
           const slice = group.rows.slice(i, i + chunkSize);
           await em.upsertMany(this.entityClass, slice as EntityData<E>[], {
             batchSize: chunkSize,
-            onConflictFields: keys as never[],
+            onConflictFields: conflictFields as never[],
             onConflictAction: mergeFields.length > 0 ? 'merge' : 'ignore',
             ...(mergeFields.length > 0 && {
               onConflictMergeFields: mergeFields as never[],
@@ -563,24 +574,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
         }
       }
       return { count: prepared.length };
-    };
-
-    return await this.withWriteEm(opts, execBatch);
-  }
-
-  async insertMany(
-    rows: object[],
-    opts?: ActionContext<E>,
-  ): Promise<BulkResult> {
-    return await this.writeBatch(rows, 'insert', opts);
-  }
-
-  async upsertMany(
-    rows: object[],
-    conflictFields: (keyof E & string)[],
-    opts?: ActionContext<E>,
-  ): Promise<BulkResult> {
-    return await this.writeBatch(rows, 'upsert', opts, conflictFields);
+    });
   }
 
   async updateOne(

@@ -11,7 +11,7 @@ import type { User } from '@/modules/users/entities/user.entity';
 import type { JwtPayload, RequestMeta, TokenPair } from '../auth.types';
 import { SessionEntity } from '../entities/session.entity';
 import type {
-  SessionRepo,
+  SessionRepository,
   SessionWithUser,
 } from '../repositories/session.repository';
 
@@ -21,7 +21,7 @@ export class SessionService {
   private readonly refreshTtlMs: number;
 
   constructor(
-    @InjectRepository(SessionEntity) private readonly repo: SessionRepo,
+    @InjectRepository(SessionEntity) private readonly repo: SessionRepository,
     private readonly jwtService: JwtService,
     configService: ConfigService,
   ) {
@@ -62,15 +62,14 @@ export class SessionService {
   }
 
   verifyAccess(token: string): JwtPayload {
+    let payload: JwtPayload | undefined;
     try {
-      const payload = this.jwtService.verify<JwtPayload>(token);
-      if (!payload) {
-        throw AppError.unauthorized('error-invalid-token');
-      }
-      return payload;
+      payload = this.jwtService.verify<JwtPayload>(token);
     } catch {
       throw AppError.unauthorized('error-invalid-token');
     }
+    if (!payload) throw AppError.unauthorized('error-invalid-token');
+    return payload;
   }
 
   async create(

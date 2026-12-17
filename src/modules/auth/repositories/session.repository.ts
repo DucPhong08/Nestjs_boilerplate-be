@@ -1,9 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Role } from '@/common/constants';
-import {
-  DB_CONTEXTS,
-  type BaseRepository,
-} from '@/infra/repositories/common/repository';
+import { DB_CONTEXTS } from '@/infra/repositories/common/repository';
 import { toEntity } from '@/infra/repositories/common/to-entity';
 import {
   InjectPgPool,
@@ -36,12 +33,6 @@ export interface RotateTokenInput {
   fallbackUa?: string;
 }
 
-export interface SessionRepo extends BaseRepository<SessionEntity> {
-  getWithUser(sessionId: string): Promise<SessionWithUser | null>;
-  getByHash(tokenHash: string): Promise<SessionWithUser | null>;
-  rotate(params: RotateTokenInput): Promise<boolean>;
-}
-
 export const SESSION_JOIN_SQL = `
   SELECT
     s."id", s."created_at", s."updated_at", s."deleted_at",
@@ -60,10 +51,7 @@ export function toSession(row: Record<string, unknown>): SessionWithUser {
 }
 
 @Injectable()
-export class SessionRepository
-  extends RawRepository<SessionEntity>
-  implements SessionRepo
-{
+export class SessionRepository extends RawRepository<SessionEntity> {
   constructor(@InjectPgPool(DB_CONTEXTS.MAIN) pool: PgPool) {
     super(pool, SessionEntity);
   }

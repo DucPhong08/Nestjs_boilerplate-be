@@ -3,12 +3,7 @@ import type { Type } from '@nestjs/common';
 import { EntitySchema, raw } from '@mikro-orm/core';
 import { AppError } from '@/common/errors/app.error';
 import { isPlainObject } from '@/common/utils';
-import {
-  getEntityProps,
-  getEntityMeta,
-  type EntityMetaOptions,
-  type EntityPropMeta,
-} from '@/infra/dto/field.decorator';
+import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
 import { classifyProperty, type PropScalarKind } from '@/infra/dto/mapper';
 import { camelToSnake } from '../common/helpers';
 
@@ -91,133 +86,6 @@ export function likePatternToRegex(
   return new RegExp(`^${body}$`, flags);
 }
 
-function toOrmType(kind: PropScalarKind, prop: EntityPropMeta): string {
-  const rawType = typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
-  switch (kind) {
-    case 'json':
-      return 'json';
-    case 'boolean':
-      return 'boolean';
-    case 'date':
-      return 'datetime';
-    case 'number':
-      if (
-        rawType === 'smallint' ||
-        rawType === 'bigint' ||
-        rawType === 'double'
-      ) {
-        return rawType;
-      }
-      if (rawType === 'float' || rawType === 'real') return 'float';
-      if (
-        rawType === 'decimal' ||
-        rawType === 'numeric' ||
-        typeof prop.precision === 'number' ||
-        typeof prop.scale === 'number'
-      ) {
-        return 'decimal';
-      }
-      if (rawType === 'integer') return 'integer';
-      if (typeof prop.default === 'number' && !Number.isInteger(prop.default)) {
-        return 'double';
-      }
-      return 'integer';
-    case 'array':
-      return 'array';
-    case 'string':
-    case 'fk':
-    case 'enum':
-    case 'other':
-      return rawType === 'text' ? 'text' : 'string';
-  }
-}
-
-function addSchemaProp<E>(params: {
-  schema: EntitySchema<E>;
-  proto: object;
-  meta: EntityMetaOptions;
-  field: string;
-  prop: EntityPropMeta;
-  isPrimary: boolean;
-  autoUpdatedAt: boolean;
-  isMongo: boolean;
-}): void {
-  const {
-    schema,
-    proto,
-    meta,
-    field,
-    prop,
-    isPrimary,
-    autoUpdatedAt,
-    isMongo,
-  } = params;
-  const designType: unknown = Reflect.getMetadata('design:type', proto, field);
-  const kind = classifyProperty(designType, prop);
-  const fieldName =
-    isPrimary && isMongo
-      ? '_id'
-      : meta.softDelete && field === 'deletedAt'
-        ? (meta.softDeleteColumn ??
-          prop.column ??
-          (isMongo ? 'deletedAt' : 'deleted_at'))
-        : (prop.column ?? (isMongo ? field : camelToSnake(field)));
-
-  const rawType = typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
-  const colType =
-    prop.columnType ??
-    (rawType === 'numeric'
-      ? typeof prop.precision === 'number' && typeof prop.scale === 'number'
-        ? `numeric(${prop.precision},${prop.scale})`
-        : 'numeric'
-      : rawType === 'real' || rawType === 'jsonb' || rawType === 'timestamptz'
-        ? rawType
-        : undefined);
-  const nullable =
-    prop.nullable ?? (isMongo && prop.optional ? true : undefined);
-
-  const propOpts: Record<string, unknown> = {
-    fieldName,
-    ...(colType && { columnType: colType }),
-    ...(nullable !== undefined && { nullable }),
-    ...(prop.default !== undefined && { default: prop.default }),
-    ...(typeof prop.length === 'number' && { length: prop.length }),
-    ...(typeof prop.precision === 'number' && { precision: prop.precision }),
-    ...(typeof prop.scale === 'number' && { scale: prop.scale }),
-    ...(prop.unique !== undefined && { unique: prop.unique }),
-    ...(prop.index !== undefined && { index: prop.index }),
-    ...(prop.hidden && { hidden: true }),
-    ...(prop.select === false && { lazy: true }),
-    ...(field === 'updatedAt' &&
-      autoUpdatedAt && { onUpdate: () => new Date() }),
-  };
-
-  const targetEntity = prop.target?.();
-  if (kind === 'fk' && targetEntity) {
-    if (getEntityMeta(targetEntity)) {
-      toEntitySchema(targetEntity, { isMongo });
-    }
-    schema.addManyToOne(field as never, targetEntity as never, {
-      ...propOpts,
-      joinColumn: fieldName,
-      mapToPk: prop.mapToPk ?? prop.kind === 'fk',
-      ...(prop.onDelete && { deleteRule: prop.onDelete }),
-      ...(prop.onUpdate && { updateRule: prop.onUpdate }),
-    });
-    return;
-  }
-  if (kind === 'enum') {
-    schema.addEnum(field as never, undefined, {
-      ...propOpts,
-      items: prop.items as never,
-    });
-    return;
-  }
-  const ormType = toOrmType(kind, prop);
-  if (isPrimary) schema.addPrimaryKey(field as never, ormType, propOpts);
-  else schema.addProperty(field as never, ormType, propOpts);
-}
-
 export function toEntitySchema<E = unknown>(
   EntityClass: Type<E>,
   opts?: { isMongo?: boolean },
@@ -265,19 +133,124 @@ export function toEntitySchema<E = unknown>(
     });
   }
 
-  for (const [field, prop] of Object.entries(props)) {
-    if (!prop) continue;
-    addSchemaProp({
-      schema,
+  Object.entries(props).forEach(([field, prop]) => {
+    if (!prop) return;
+    const isPrimary = field === primaryField;
+    const designType: unknown = Reflect.getMetadata(
+      'design:type',
       proto,
-      meta,
       field,
-      prop,
-      isPrimary: field === primaryField,
-      autoUpdatedAt,
-      isMongo,
-    });
-  }
+    );
+    const kind: PropScalarKind = classifyProperty(designType, prop);
+    const fieldName =
+      isPrimary && isMongo
+        ? '_id'
+        : meta.softDelete && field === 'deletedAt'
+          ? (meta.softDeleteColumn ??
+            prop.column ??
+            (isMongo ? 'deletedAt' : 'deleted_at'))
+          : (prop.column ?? (isMongo ? field : camelToSnake(field)));
+
+    const rawType =
+      typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
+    const colType =
+      prop.columnType ??
+      (rawType === 'numeric'
+        ? typeof prop.precision === 'number' && typeof prop.scale === 'number'
+          ? `numeric(${prop.precision},${prop.scale})`
+          : 'numeric'
+        : rawType === 'real' || rawType === 'jsonb' || rawType === 'timestamptz'
+          ? rawType
+          : undefined);
+    const nullable =
+      prop.nullable ?? (isMongo && prop.optional ? true : undefined);
+
+    const propOpts: Record<string, unknown> = {
+      fieldName,
+      ...(colType && { columnType: colType }),
+      ...(nullable !== undefined && { nullable }),
+      ...(prop.default !== undefined && { default: prop.default }),
+      ...(typeof prop.length === 'number' && { length: prop.length }),
+      ...(typeof prop.precision === 'number' && { precision: prop.precision }),
+      ...(typeof prop.scale === 'number' && { scale: prop.scale }),
+      ...(prop.unique !== undefined && { unique: prop.unique }),
+      ...(prop.index !== undefined && { index: prop.index }),
+      ...(prop.hidden && { hidden: true }),
+      ...(prop.select === false && { lazy: true }),
+      ...(field === 'updatedAt' &&
+        autoUpdatedAt && { onUpdate: () => new Date() }),
+    };
+
+    const targetEntity = prop.target?.();
+    if (kind === 'fk' && targetEntity) {
+      if (getEntityMeta(targetEntity)) {
+        toEntitySchema(targetEntity, { isMongo });
+      }
+      schema.addManyToOne(field as never, targetEntity as never, {
+        ...propOpts,
+        joinColumn: fieldName,
+        mapToPk: prop.mapToPk ?? prop.kind === 'fk',
+        ...(prop.onDelete && { deleteRule: prop.onDelete }),
+        ...(prop.onUpdate && { updateRule: prop.onUpdate }),
+      });
+      return;
+    }
+    if (kind === 'enum') {
+      schema.addEnum(field as never, undefined, {
+        ...propOpts,
+        items: prop.items as never,
+      });
+      return;
+    }
+
+    let ormType = 'string';
+    switch (kind) {
+      case 'json':
+        ormType = 'json';
+        break;
+      case 'boolean':
+        ormType = 'boolean';
+        break;
+      case 'date':
+        ormType = 'datetime';
+        break;
+      case 'array':
+        ormType = 'array';
+        break;
+      case 'number':
+        if (
+          rawType === 'smallint' ||
+          rawType === 'bigint' ||
+          rawType === 'double'
+        ) {
+          ormType = rawType;
+        } else if (rawType === 'float' || rawType === 'real') {
+          ormType = 'float';
+        } else if (
+          rawType === 'decimal' ||
+          rawType === 'numeric' ||
+          typeof prop.precision === 'number' ||
+          typeof prop.scale === 'number'
+        ) {
+          ormType = 'decimal';
+        } else if (
+          rawType !== 'integer' &&
+          typeof prop.default === 'number' &&
+          !Number.isInteger(prop.default)
+        ) {
+          ormType = 'double';
+        } else {
+          ormType = 'integer';
+        }
+        break;
+      default:
+        ormType = rawType === 'text' ? 'text' : 'string';
+        break;
+    }
+
+    if (isPrimary) schema.addPrimaryKey(field as never, ormType, propOpts);
+    else schema.addProperty(field as never, ormType, propOpts);
+  });
 
   if (meta.softDelete && !props.deletedAt) {
     schema.addProperty('deletedAt' as never, 'datetime', {

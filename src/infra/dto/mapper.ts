@@ -153,74 +153,6 @@ export function fieldKinds(
   return out;
 }
 
-function applyValidators(
-  dtoProto: object,
-  entityProto: object,
-  key: string,
-  prop?: EntityPropMeta,
-): void {
-  const designType: unknown = Reflect.getMetadata(
-    'design:type',
-    entityProto,
-    key,
-  );
-  const isNullable = Boolean(prop?.nullable);
-  const isOptional =
-    isNullable || Boolean(prop?.optional) || prop?.default !== undefined;
-
-  if (isNullable) {
-    ValidateIf((_o, val) => val !== undefined && val !== null)(dtoProto, key);
-  } else if (isOptional) {
-    ValidateIf((_o, val) => val !== undefined)(dtoProto, key);
-  }
-
-  switch (classifyProperty(designType, prop)) {
-    case 'enum': {
-      const items = enumItems(prop);
-      if (items?.length) IsIn(items)(dtoProto, key);
-      return;
-    }
-    case 'fk':
-      IsString()(dtoProto, key);
-      if (!isOptional) IsNotEmpty()(dtoProto, key);
-      return;
-    case 'array':
-      IsArray()(dtoProto, key);
-      return;
-    case 'json':
-      IsObject()(dtoProto, key);
-      return;
-    case 'boolean':
-      IsBoolean()(dtoProto, key);
-      return;
-    case 'number':
-      IsNumber()(dtoProto, key);
-      return;
-    case 'date':
-      TransformType(() => Date)(dtoProto, key);
-      IsDate()(dtoProto, key);
-      return;
-    case 'string':
-      IsString()(dtoProto, key);
-      if (!isOptional) IsNotEmpty()(dtoProto, key);
-      if (typeof prop?.length === 'number' && prop.length > 0) {
-        MaxLength(prop.length)(dtoProto, key);
-      }
-      if (prop?.type === 'uuid') {
-        IsUUID()(dtoProto, key);
-      } else if (
-        prop?.type === 'email' ||
-        key === 'email' ||
-        key.endsWith('Email')
-      ) {
-        IsEmail()(dtoProto, key);
-      }
-      return;
-    case 'other':
-      return;
-  }
-}
-
 export function PickDto<T extends object, K extends keyof T & string>(
   EntityClass: Type<T>,
   keys: readonly K[],
@@ -228,14 +160,71 @@ export function PickDto<T extends object, K extends keyof T & string>(
   const Picked = PickType(EntityClass, keys);
   Reflect.defineMetadata(SOURCE_ENTITY_KEY, EntityClass, Picked);
   const props = getEntityProps(EntityClass);
+  const dtoProto = Picked.prototype as object;
+  const entityProto = EntityClass.prototype as object;
 
   for (const key of keys) {
-    applyValidators(
-      Picked.prototype as object,
-      EntityClass.prototype as object,
+    const prop = props[key];
+    const designType: unknown = Reflect.getMetadata(
+      'design:type',
+      entityProto,
       key,
-      props[key],
     );
+    const isNullable = Boolean(prop?.nullable);
+    const isOptional =
+      isNullable || Boolean(prop?.optional) || prop?.default !== undefined;
+
+    if (isNullable) {
+      ValidateIf((_o, val) => val !== undefined && val !== null)(dtoProto, key);
+    } else if (isOptional) {
+      ValidateIf((_o, val) => val !== undefined)(dtoProto, key);
+    }
+
+    switch (classifyProperty(designType, prop)) {
+      case 'enum': {
+        const items = enumItems(prop);
+        if (items?.length) IsIn(items)(dtoProto, key);
+        break;
+      }
+      case 'fk':
+        IsString()(dtoProto, key);
+        if (!isOptional) IsNotEmpty()(dtoProto, key);
+        break;
+      case 'array':
+        IsArray()(dtoProto, key);
+        break;
+      case 'json':
+        IsObject()(dtoProto, key);
+        break;
+      case 'boolean':
+        IsBoolean()(dtoProto, key);
+        break;
+      case 'number':
+        IsNumber()(dtoProto, key);
+        break;
+      case 'date':
+        TransformType(() => Date)(dtoProto, key);
+        IsDate()(dtoProto, key);
+        break;
+      case 'string':
+        IsString()(dtoProto, key);
+        if (!isOptional) IsNotEmpty()(dtoProto, key);
+        if (typeof prop?.length === 'number' && prop.length > 0) {
+          MaxLength(prop.length)(dtoProto, key);
+        }
+        if (prop?.type === 'uuid') {
+          IsUUID()(dtoProto, key);
+        } else if (
+          prop?.type === 'email' ||
+          key === 'email' ||
+          key.endsWith('Email')
+        ) {
+          IsEmail()(dtoProto, key);
+        }
+        break;
+      case 'other':
+        break;
+    }
   }
   return Picked;
 }

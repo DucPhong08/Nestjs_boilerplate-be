@@ -101,8 +101,7 @@ export interface BaseControllerConfig<
   access?: AccessPolicy;
   query?: QueryPolicy<E>;
   scope?: (user?: AuthUser) => WhereFilter<E>;
-  columns?: Partial<Record<keyof E & string, ColumnDef>> &
-    Record<string, ColumnDef>;
+  columns?: Record<string, ColumnDef>;
   import?: ImportOption<E, I>;
   export?: ExportOption;
 }
@@ -125,11 +124,6 @@ interface RouteWireContext<E extends BaseRecord> {
   selectPipe: SelectQueryPipe<E>;
 }
 
-interface RouteMeta {
-  decorators: MethodDecorator[];
-  paramTypes?: unknown[];
-}
-
 function okEnvelope(
   data: Record<string, unknown>,
   status = HttpStatus.OK,
@@ -144,144 +138,9 @@ function okEnvelope(
   });
 }
 
-function routeMeta<E extends BaseRecord>(
+function BaseRoute<E extends BaseRecord>(
   route: RouteName,
-  ctx: RouteWireContext<E>,
-): RouteMeta {
-  const ref = { $ref: getSchemaPath(ctx.entity) };
-  const filterDoc = ctx.ConditionDto
-    ? [
-        ApiQuery({
-          name: 'filter',
-          required: false,
-          style: 'deepObject',
-          explode: true,
-          type: ctx.ConditionDto,
-        }),
-      ]
-    : [];
-  const notFound = ApiResponse({ status: HttpStatus.NOT_FOUND });
-  const noContent = [
-    HttpCode(HttpStatus.NO_CONTENT),
-    ApiResponse({ status: HttpStatus.NO_CONTENT }),
-  ];
-  const okEntity = okEnvelope(ref);
-  const okCount = okEnvelope(COUNT_SCHEMA);
-  const aCreate = Auditable({ action: AuditAction.CREATE });
-  const aUpdate = Auditable({ action: AuditAction.UPDATE });
-  const aDelete = Auditable({ action: AuditAction.DELETE });
-
-  switch (route) {
-    case 'getPage':
-      return {
-        decorators: [
-          Get(),
-          ...filterDoc,
-          okEnvelope({
-            type: 'object',
-            required: ['data', 'total', 'page', 'limit', 'totalPages'],
-            properties: {
-              data: { type: 'array', items: ref },
-              total: { type: 'integer' },
-              page: { type: 'integer' },
-              limit: { type: 'integer' },
-              totalPages: { type: 'integer' },
-            },
-          }),
-        ],
-      };
-    case 'getMany':
-      return {
-        decorators: [
-          Get('many'),
-          ...filterDoc,
-          okEnvelope({ type: 'array', items: ref }),
-        ],
-      };
-    case 'getOne':
-      return { decorators: [Get('one'), ...filterDoc, okEntity, notFound] };
-    case 'getById':
-      return { decorators: [Get(':id'), okEntity, notFound] };
-    case 'create':
-      return {
-        paramTypes: [Object, ctx.CreateDto],
-        decorators: [
-          Post(),
-          aCreate,
-          ApiBody({ type: ctx.CreateDto }),
-          okEnvelope(ref, HttpStatus.CREATED),
-        ],
-      };
-    case 'updateOne':
-      return {
-        paramTypes: [Object, Object, ctx.UpdateDto],
-        decorators: [
-          Put('one'),
-          aUpdate,
-          ...filterDoc,
-          ApiBody({ type: ctx.UpdateDto }),
-          okEntity,
-        ],
-      };
-    case 'updateMany':
-      return {
-        paramTypes: [Object, ctx.BulkUpdateDto],
-        decorators: [
-          Put('bulk'),
-          aUpdate,
-          ApiBody({ type: ctx.BulkUpdateDto }),
-          okCount,
-        ],
-      };
-    case 'deleteOne':
-      return {
-        decorators: [Delete('one'), aDelete, ...filterDoc, ...noContent],
-      };
-    case 'deleteMany':
-      return {
-        decorators: [
-          Delete('bulk'),
-          aDelete,
-          ApiBody({ type: DeleteManyDto }),
-          okCount,
-        ],
-      };
-    case 'restore':
-      return {
-        decorators: [
-          Post(':id/restore'),
-          HttpCode(HttpStatus.OK),
-          aUpdate,
-          okEntity,
-        ],
-      };
-    case 'updateById':
-      return {
-        paramTypes: [Object, String, ctx.UpdateDto],
-        decorators: [
-          Put(':id'),
-          aUpdate,
-          ApiBody({ type: ctx.UpdateDto }),
-          okEntity,
-          notFound,
-        ],
-      };
-    case 'deleteById':
-      return {
-        decorators: [Delete(':id'), aDelete, ...noContent, notFound],
-      };
-  }
-}
-
-function BaseRoute<
-  E extends BaseRecord,
-  C extends object,
-  U extends object,
-  CD extends object,
-  I extends object,
->(
-  route: RouteName,
-  config: BaseControllerConfig<E, C, U, CD, I>,
+  config: Pick<BaseControllerConfig<E>, 'softDelete' | 'routes' | 'access'>,
   ctx: RouteWireContext<E>,
 ): MethodDecorator {
   if (route === 'restore' && !config.softDelete) return applyDecorators();
@@ -313,15 +172,133 @@ function BaseRoute<
       : [Role.ADMIN];
   }
 
-  const meta = routeMeta(route, ctx);
+  const ref = { $ref: getSchemaPath(ctx.entity) };
+  const filterDoc = ctx.ConditionDto
+    ? [
+        ApiQuery({
+          name: 'filter',
+          required: false,
+          style: 'deepObject',
+          explode: true,
+          type: ctx.ConditionDto,
+        }),
+      ]
+    : [];
+  const notFound = ApiResponse({ status: HttpStatus.NOT_FOUND });
+  const noContent = [
+    HttpCode(HttpStatus.NO_CONTENT),
+    ApiResponse({ status: HttpStatus.NO_CONTENT }),
+  ];
+  const okEntity = okEnvelope(ref);
+  const okCount = okEnvelope(COUNT_SCHEMA);
+  const aCreate = Auditable({ action: AuditAction.CREATE });
+  const aUpdate = Auditable({ action: AuditAction.UPDATE });
+  const aDelete = Auditable({ action: AuditAction.DELETE });
+
+  let decorators: MethodDecorator[];
+  let paramTypes: unknown[] | undefined;
+
+  switch (route) {
+    case 'getPage':
+      decorators = [
+        Get(),
+        ...filterDoc,
+        okEnvelope({
+          type: 'object',
+          required: ['data', 'total', 'page', 'limit', 'totalPages'],
+          properties: {
+            data: { type: 'array', items: ref },
+            total: { type: 'integer' },
+            page: { type: 'integer' },
+            limit: { type: 'integer' },
+            totalPages: { type: 'integer' },
+          },
+        }),
+      ];
+      break;
+    case 'getMany':
+      decorators = [
+        Get('many'),
+        ...filterDoc,
+        okEnvelope({ type: 'array', items: ref }),
+      ];
+      break;
+    case 'getOne':
+      decorators = [Get('one'), ...filterDoc, okEntity, notFound];
+      break;
+    case 'getById':
+      decorators = [Get(':id'), okEntity, notFound];
+      break;
+    case 'create':
+      paramTypes = [Object, ctx.CreateDto];
+      decorators = [
+        Post(),
+        aCreate,
+        ApiBody({ type: ctx.CreateDto }),
+        okEnvelope(ref, HttpStatus.CREATED),
+      ];
+      break;
+    case 'updateOne':
+      paramTypes = [Object, Object, ctx.UpdateDto];
+      decorators = [
+        Put('one'),
+        aUpdate,
+        ...filterDoc,
+        ApiBody({ type: ctx.UpdateDto }),
+        okEntity,
+      ];
+      break;
+    case 'updateMany':
+      paramTypes = [Object, ctx.BulkUpdateDto];
+      decorators = [
+        Put('bulk'),
+        aUpdate,
+        ApiBody({ type: ctx.BulkUpdateDto }),
+        okCount,
+      ];
+      break;
+    case 'deleteOne':
+      decorators = [Delete('one'), aDelete, ...filterDoc, ...noContent];
+      break;
+    case 'deleteMany':
+      decorators = [
+        Delete('bulk'),
+        aDelete,
+        ApiBody({ type: DeleteManyDto }),
+        okCount,
+      ];
+      break;
+    case 'restore':
+      decorators = [
+        Post(':id/restore'),
+        HttpCode(HttpStatus.OK),
+        aUpdate,
+        okEntity,
+      ];
+      break;
+    case 'updateById':
+      paramTypes = [Object, String, ctx.UpdateDto];
+      decorators = [
+        Put(':id'),
+        aUpdate,
+        ApiBody({ type: ctx.UpdateDto }),
+        okEntity,
+        notFound,
+      ];
+      break;
+    case 'deleteById':
+      decorators = [Delete(':id'), aDelete, ...noContent, notFound];
+      break;
+  }
+
   const authDec = policy === 'public' ? Public() : Authorize(...policy);
   const paramDec: MethodDecorator = (target, key) => {
-    if (meta.paramTypes) {
-      Reflect.defineMetadata('design:paramtypes', meta.paramTypes, target, key);
+    if (paramTypes) {
+      Reflect.defineMetadata('design:paramtypes', paramTypes, target, key);
     }
   };
 
-  return applyDecorators(paramDec, authDec, ...meta.decorators);
+  return applyDecorators(paramDec, authDec, ...decorators);
 }
 
 class EmptyDto {}
@@ -357,14 +334,8 @@ function bulkUpdateDto<U extends object>(
   return BulkUpdateDto;
 }
 
-function scopedAction<
-  E extends BaseRecord,
-  C extends object,
-  U extends object,
-  CD extends object,
-  I extends object,
->(
-  config: BaseControllerConfig<E, C, U, CD, I>,
+function scopedAction<E extends BaseRecord>(
+  config: Pick<BaseControllerConfig<E>, 'scope'>,
   user: AuthUser,
 ): ActionContext<E> {
   const scope = scopeClause(config.scope, user);
