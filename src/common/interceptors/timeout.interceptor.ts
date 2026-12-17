@@ -23,15 +23,15 @@ export class TimeoutInterceptor implements NestInterceptor {
   ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
-    const customMs = this.reflector?.getAllAndOverride<number>(
-      ROUTE_TIMEOUT_KEY,
-      [context.getHandler(), context.getClass()],
-    );
-    const effectiveMs = customMs ?? this.timeoutMs;
-    if (effectiveMs <= 0) return next.handle();
+    const ms =
+      this.reflector?.getAllAndOverride<number>(ROUTE_TIMEOUT_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? this.timeoutMs;
+    if (ms <= 0) return next.handle();
 
     return next.handle().pipe(
-      timeout(effectiveMs),
+      timeout(ms),
       catchError((err: unknown) => {
         if (err instanceof TimeoutError) {
           return throwError(

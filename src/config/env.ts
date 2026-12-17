@@ -46,7 +46,9 @@ export const num = (key: string): number | undefined => {
 
 export const bool = (key: string): boolean | undefined => {
   const value = str(key)?.toLowerCase();
-  return value === 'true' ? true : value === 'false' ? false : undefined;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return undefined;
 };
 
 export const required = (key: string): string => {
