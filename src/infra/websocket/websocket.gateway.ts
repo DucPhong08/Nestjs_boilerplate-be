@@ -141,7 +141,6 @@ export class WebsocketGateway
   server!: Server;
 
   private readonly logger = new Logger(WebsocketGateway.name);
-  private readonly userSockets = new Map<string, Set<string>>();
 
   constructor(
     @Optional()
@@ -211,13 +210,6 @@ export class WebsocketGateway
         client.once('disconnect', cancelExpiry);
       }
 
-      let sockets = this.userSockets.get(user.id);
-      if (!sockets) {
-        sockets = new Set<string>();
-        this.userSockets.set(user.id, sockets);
-      }
-      sockets.add(client.id);
-
       await client.join(roomOf(user.id));
       this.logger.log(
         `User ${user.id} kết nối (${client.id}) | clients: ${this.clientCount()}`,
@@ -233,14 +225,8 @@ export class WebsocketGateway
   }
 
   handleDisconnect(client: AuthedSocket): void {
-    const userId = client.userId;
-    if (userId) {
-      const sockets = this.userSockets.get(userId);
-      sockets?.delete(client.id);
-      if (sockets?.size === 0) this.userSockets.delete(userId);
-    }
     this.logger.log(
-      `User ${userId ?? 'unknown'} ngắt kết nối (${client.id}) | clients: ${this.clientCount()}`,
+      `User ${client.userId ?? 'unknown'} ngắt kết nối (${client.id}) | clients: ${this.clientCount()}`,
     );
   }
 
@@ -276,44 +262,12 @@ export class WebsocketGateway
     client.emit('left-room', { room });
   }
 
-  broadcast(event: string, data: unknown): void {
-    this.server.emit(event, data);
-  }
-
-  sendToRoom(room: string, event: string, data: unknown): void {
-    this.server.to(room).emit(event, data);
-  }
-
-  sendToUser(userId: string, event: string, data: unknown): void {
-    this.server.to(roomOf(userId)).emit(event, data);
-  }
-
-  sendToSocket(socketId: string, event: string, data: unknown): void {
-    this.server.to(socketId).emit(event, data);
-  }
-
-  isUserOnline(userId: string): boolean {
-    return this.userSockets.has(userId);
-  }
-
-  userSocketCount(userId: string): number {
-    return this.userSockets.get(userId)?.size ?? 0;
-  }
-
-  onlineUserIds(): string[] {
-    return Array.from(this.userSockets.keys());
-  }
-
-  clientCount(): number {
+  private clientCount(): number {
     return (
       this.server?.engine?.clientsCount ??
       this.server?.sockets?.sockets?.size ??
       0
     );
-  }
-
-  onlineCount(): number {
-    return this.userSockets.size;
   }
 }
 

@@ -16,7 +16,6 @@ import {
 } from '@mikro-orm/core';
 import { MongoDriver } from '@mikro-orm/mongodb';
 import {
-  InjectMikroORM,
   MikroOrmModule,
   getMikroORMToken as getNestMikroORMToken,
 } from '@mikro-orm/nestjs';
@@ -326,20 +325,12 @@ export class MigrationService implements OnModuleInit {
   }
 }
 
-function toContextName(target?: Type<unknown> | string): string {
-  return typeof target === 'string'
-    ? target
-    : (getEntityMeta(target)?.context ?? DB_CONTEXTS.MAIN);
-}
-
 export function getMikroORMToken(target?: Type<unknown> | string): string {
-  return getNestMikroORMToken(toContextName(target));
-}
-
-export function InjectOrm(
-  target?: Type<unknown> | string,
-): PropertyDecorator & ParameterDecorator {
-  return InjectMikroORM(toContextName(target));
+  const name =
+    typeof target === 'string'
+      ? target
+      : (getEntityMeta(target)?.context ?? DB_CONTEXTS.MAIN);
+  return getNestMikroORMToken(name);
 }
 
 const roots = ORM_CONTEXT_NAMES.map((name) =>

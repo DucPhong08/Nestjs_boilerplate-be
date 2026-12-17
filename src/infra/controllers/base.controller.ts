@@ -58,24 +58,20 @@ import type {
 import type { BaseService } from '@/infra/services/base.service';
 import { addExchangeRoutes } from './exchange.routes';
 
-export const READ_ROUTES = ['getPage', 'getMany', 'getOne', 'getById'] as const;
-export const OPT_IN_ONE_ROUTES = ['getOne', 'updateOne', 'deleteOne'] as const;
-export const WRITE_ROUTES = [
-  'create',
-  'updateById',
-  'updateOne',
-  'updateMany',
-  'deleteById',
-  'deleteOne',
-  'deleteMany',
-  'restore',
-] as const;
-export const ROUTE_NAMES = [...READ_ROUTES, ...WRITE_ROUTES] as const;
+const READ_ROUTES = ['getPage', 'getMany', 'getOne', 'getById'] as const;
+const OPT_IN_ONE_ROUTES = ['getOne', 'updateOne', 'deleteOne'] as const;
 
-export type ReadRoute = (typeof READ_ROUTES)[number];
-export type WriteRoute = (typeof WRITE_ROUTES)[number];
 export type OptInOneRoute = (typeof OPT_IN_ONE_ROUTES)[number];
-export type RouteName = (typeof ROUTE_NAMES)[number];
+export type RouteName =
+  | (typeof READ_ROUTES)[number]
+  | 'create'
+  | 'updateById'
+  | 'updateOne'
+  | 'updateMany'
+  | 'deleteById'
+  | 'deleteOne'
+  | 'deleteMany'
+  | 'restore';
 
 export interface BaseControllerConfig<
   E extends BaseRecord,
