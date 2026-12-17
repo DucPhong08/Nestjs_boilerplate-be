@@ -166,8 +166,7 @@ export interface ExchangeConfig<
 > extends QueryParseConfig<E> {
   entity: Type<E>;
   dto?: { condition?: Type<unknown>; import?: Type<I> };
-  columns?: Partial<Record<keyof E & string, ColumnDef>> &
-    Record<string, ColumnDef>;
+  columns?: Record<string, ColumnDef>;
   import?: ImportOption<E, I>;
   export?: ExportOption;
 }
@@ -185,16 +184,24 @@ function primaryField<E extends BaseRecord>(
   return 'id' as keyof E & string;
 }
 
-async function preloadExisting<E extends BaseRecord, I extends object>(params: {
+async function reconcileRows<E extends BaseRecord, I extends object>(params: {
   rows: ImportRow<I>[];
   keyCols: readonly ResolvedColumn[];
-  pkField: keyof E & string;
-  activeScope: Record<string, unknown> | null;
-  withDeleted: boolean;
+  onConflict: ConflictStrategy;
+  resource: ExchangeConfig<E, I>;
   repo: BaseRepository<E>;
-}): Promise<{ existing: Map<string, E>; allowedIds: Set<string> }> {
-  const { rows, keyCols, pkField, activeScope, withDeleted, repo } = params;
+  user: AuthUser;
+}): Promise<{ rows: ImportRow<I>[]; existing: Map<string, E> }> {
+  const { rows, keyCols, onConflict, resource, repo, user } = params;
   const existing = new Map<string, E>();
+  if (!keyCols.length) return { rows, existing };
+
+  const pkField = primaryField(
+    resource.entity ?? repo.entityClass,
+    resource.dto?.import,
+  );
+  const activeScope = scopeClause(resource.scope, user);
+  const withDeleted = Boolean(resource.softDelete);
   const allowedIds = new Set<string>();
   const isSingle = keyCols.length === 1;
   const keyField = keyCols[0]!.field;
@@ -266,33 +273,6 @@ async function preloadExisting<E extends BaseRecord, I extends object>(params: {
       if (idText) allowedIds.add(idText);
     }
   }
-  return { existing, allowedIds };
-}
-
-async function reconcileRows<E extends BaseRecord, I extends object>(params: {
-  rows: ImportRow<I>[];
-  keyCols: readonly ResolvedColumn[];
-  onConflict: ConflictStrategy;
-  resource: ExchangeConfig<E, I>;
-  repo: BaseRepository<E>;
-  user: AuthUser;
-}): Promise<{ rows: ImportRow<I>[]; existing: Map<string, E> }> {
-  const { rows, keyCols, onConflict, resource, repo, user } = params;
-  if (!keyCols.length) return { rows, existing: new Map<string, E>() };
-
-  const pkField = primaryField(
-    resource.entity ?? repo.entityClass,
-    resource.dto?.import,
-  );
-  const activeScope = scopeClause(resource.scope, user);
-  const { existing, allowedIds } = await preloadExisting({
-    rows,
-    keyCols,
-    pkField,
-    activeScope,
-    withDeleted: Boolean(resource.softDelete),
-    repo,
-  });
 
   const checked = activeScope
     ? rows.map((row): ImportRow<I> => {
@@ -325,26 +305,6 @@ async function reconcileRows<E extends BaseRecord, I extends object>(params: {
   };
 }
 
-async function toRawRows(
-  payload: ImportPayload,
-  cols: ResolvedColumn[],
-): Promise<RawSheetRow[]> {
-  if (payload.buffer !== undefined) {
-    return parseExcelBuffer(payload.buffer, cols);
-  }
-  if (Array.isArray(payload.rows)) {
-    if (!payload.rows.length) throw AppError.badRequest('IMPORT_EMPTY_FILE');
-    if (payload.rows.length > MAX_IMPORT_ROWS) {
-      throw AppError.badRequest('IMPORT_MAX_ROWS_EXCEEDED');
-    }
-    return payload.rows.map((raw, idx) => ({
-      rowNumber: idx + 2,
-      raw: raw && typeof raw === 'object' ? raw : {},
-    }));
-  }
-  throw AppError.badRequest('VALIDATION_ERROR');
-}
-
 export function exchangeColumns<E extends BaseRecord, I extends object>(
   resource: ExchangeConfig<E, I>,
   mode: 'import' | 'export',
@@ -372,7 +332,22 @@ async function evaluateImport<E extends BaseRecord, I extends object>(
   const mode: ImportCommitMode =
     payload.mode ?? importCfg?.mode ?? 'all-or-nothing';
 
-  const rawRows = await toRawRows(payload, cols);
+  let rawRows: RawSheetRow[];
+  if (payload.buffer !== undefined) {
+    rawRows = await parseExcelBuffer(payload.buffer, cols);
+  } else if (Array.isArray(payload.rows)) {
+    if (!payload.rows.length) throw AppError.badRequest('IMPORT_EMPTY_FILE');
+    if (payload.rows.length > MAX_IMPORT_ROWS) {
+      throw AppError.badRequest('IMPORT_MAX_ROWS_EXCEEDED');
+    }
+    rawRows = payload.rows.map((raw, idx) => ({
+      rowNumber: idx + 2,
+      raw: raw && typeof raw === 'object' ? raw : {},
+    }));
+  } else {
+    throw AppError.badRequest('VALIDATION_ERROR');
+  }
+
   const initialRows = validateRows<I>(rawRows, cols, keyCols, ImportDto);
 
   const preloaded = await reconcileRows({

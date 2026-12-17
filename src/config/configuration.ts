@@ -16,6 +16,7 @@ import {
 
 export const DEFAULT_JWT_ISSUER = 'hoc-tap-auth';
 export const DEFAULT_JWT_AUDIENCE = 'hoc-tap-client';
+export const DEFAULT_BCRYPT_ROUNDS = 10;
 
 export interface AppConfig {
   mode: AppMode;
@@ -107,7 +108,7 @@ export default (): AppConfiguration => {
       jwtRefreshExpiresIn: str('JWT_REFRESH_EXPIRES_IN') ?? '7d',
       jwtIssuer: str('JWT_ISSUER') ?? DEFAULT_JWT_ISSUER,
       jwtAudience: str('JWT_AUDIENCE') ?? DEFAULT_JWT_AUDIENCE,
-      bcryptRounds: num('BCRYPT_ROUNDS') ?? 10,
+      bcryptRounds: num('BCRYPT_ROUNDS') ?? DEFAULT_BCRYPT_ROUNDS,
     },
     cache: {
       ttl: num('CACHE_TTL') ?? 300,

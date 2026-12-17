@@ -148,18 +148,6 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     );
   }
 
-  private selectRows(
-    where: WhereFilter<E>,
-    opts: QueryOptions<E> | undefined,
-    limit: number,
-    extra?: readonly string[],
-  ): Promise<E[]> {
-    return this.runSelect(
-      compileSelectSql({ table: this.table, where, opts, limit, extra }),
-      opts,
-    );
-  }
-
   private async execReturning(
     client: PgClient,
     compiled: CompiledSql,
@@ -297,10 +285,11 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
   protected async fetchOne(
     where: WhereFilter<E>,
     opts?: QueryOptions<E>,
-    _method?: 'getOne' | 'getById',
   ): Promise<E | null> {
-    void _method;
-    const rows = await this.selectRows(where, opts, 1);
+    const rows = await this.runSelect(
+      compileSelectSql({ table: this.table, where, opts, limit: 1 }),
+      opts,
+    );
     return rows[0] ?? null;
   }
 
@@ -308,10 +297,14 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     where: WhereFilter<E> = {},
     opts?: QueryOptions<E>,
   ): Promise<E[]> {
-    return await this.selectRows(
-      where,
+    return await this.runSelect(
+      compileSelectSql({
+        table: this.table,
+        where,
+        opts,
+        limit: posInt(opts?.limit, DEFAULT_MANY_LIMIT),
+      }),
       opts,
-      posInt(opts?.limit, DEFAULT_MANY_LIMIT),
     );
   }
 
@@ -322,11 +315,15 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
   ): Promise<Map<string, E>> {
     const key = String(keyField);
     pgColumn(key, this.table);
-    const rows = await this.selectRows(
-      where,
+    const rows = await this.runSelect(
+      compileSelectSql({
+        table: this.table,
+        where,
+        opts,
+        limit: posInt(opts?.limit, DEFAULT_MANY_LIMIT),
+        extra: [key],
+      }),
       opts,
-      posInt(opts?.limit, DEFAULT_MANY_LIMIT),
-      [key],
     );
     return rowsToMap(rows, keyField);
   }

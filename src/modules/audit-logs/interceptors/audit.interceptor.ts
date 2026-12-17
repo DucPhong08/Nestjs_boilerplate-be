@@ -38,67 +38,6 @@ export function toAuditError(err: unknown): unknown {
   };
 }
 
-function initialAuditLog(
-  context: ExecutionContext,
-  kind: 'http' | 'rpc',
-  props: AuditLogProps,
-): LogActionData {
-  const requestId = getRequestId();
-  const base: Partial<LogActionData> = {
-    sourceId: props.sourceId,
-    uCode: props.uCode,
-    uName: props.uName,
-    uEmail: props.uEmail,
-    description: props.description,
-    metadata: {
-      ...(requestId && { requestId }),
-      ...props.metadata,
-    },
-  };
-
-  if (kind === 'rpc') {
-    const rpc = context.switchToRpc();
-    return {
-      ...base,
-      action: props.action || 'RPC_ACTION',
-      uId: props.uId || 'unknown',
-      requestType: 'rpc',
-      data: {
-        context: redactSensitive(rpc.getContext<unknown>()),
-        data: redactSensitive(rpc.getData<unknown>()),
-      },
-    };
-  }
-
-  const req = context.switchToHttp().getRequest<AuditedRequest>();
-  const body = req.body as Record<string, unknown> | undefined;
-  const paramId =
-    typeof req.params?.id === 'string' ? req.params.id : undefined;
-  const bodyId = typeof body?.id === 'string' ? body.id : undefined;
-
-  return {
-    ...base,
-    action:
-      props.action ||
-      `${req.method} ${req.baseUrl || ''}${req.path || req.url || ''}`.toLowerCase(),
-    entityType: context
-      .getClass()
-      .name.replace(/Controller$/, '')
-      .toLowerCase(),
-    entityId: paramId || bodyId || props.sourceId || 'unknown',
-    uId: props.uId || req.user?.id || 'unknown',
-    uEmail: props.uEmail || req.user?.email,
-    requestType: 'http',
-    ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
-    userAgent: req.headers?.['user-agent'] || '',
-    endpoint: req.originalUrl || req.url,
-    method: req.method,
-    data: redactSensitive(req.body),
-    query: redactSensitive(req.query),
-    param: req.params,
-  };
-}
-
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
   constructor(
@@ -116,10 +55,44 @@ export class AuditInterceptor implements NestInterceptor {
     );
     if (!props) return next.handle();
 
-    const kind = context.getType<'http' | 'rpc'>();
-    if (kind !== 'http' && kind !== 'rpc') return next.handle();
+    if (context.getType<string>() !== 'http') return next.handle();
 
-    const log = initialAuditLog(context, kind, props);
+    const requestId = getRequestId();
+    const req = context.switchToHttp().getRequest<AuditedRequest>();
+    const body = req.body as Record<string, unknown> | undefined;
+    const paramId =
+      typeof req.params?.id === 'string' ? req.params.id : undefined;
+    const bodyId = typeof body?.id === 'string' ? body.id : undefined;
+
+    const log: LogActionData = {
+      sourceId: props.sourceId,
+      uCode: props.uCode,
+      uName: props.uName,
+      description: props.description,
+      metadata: {
+        ...(requestId && { requestId }),
+        ...props.metadata,
+      },
+      action:
+        props.action ||
+        `${req.method} ${req.baseUrl || ''}${req.path || req.url || ''}`.toLowerCase(),
+      entityType: context
+        .getClass()
+        .name.replace(/Controller$/, '')
+        .toLowerCase(),
+      entityId: paramId || bodyId || props.sourceId || 'unknown',
+      uId: props.uId || req.user?.id || 'unknown',
+      uEmail: props.uEmail || req.user?.email,
+      requestType: 'http',
+      ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+      userAgent: req.headers?.['user-agent'] || '',
+      endpoint: req.originalUrl || req.url,
+      method: req.method,
+      data: redactSensitive(req.body),
+      query: redactSensitive(req.query),
+      param: req.params,
+    };
+
     if (props.logResponse === false) {
       this.auditQueue.dispatch(log);
       return next.handle();
@@ -132,11 +105,7 @@ export class AuditInterceptor implements NestInterceptor {
         );
         const inlineMeta = hasInlineMeta
           ? (data as Record<string, Partial<LogActionData>>)[AUDIT_LOG_METADATA]
-          : kind === 'http'
-            ? context.switchToHttp().getRequest<AuditedRequest>()?.[
-                AUDIT_LOG_METADATA
-              ]
-            : undefined;
+          : req[AUDIT_LOG_METADATA];
 
         if (inlineMeta) {
           Object.assign(log, inlineMeta, {

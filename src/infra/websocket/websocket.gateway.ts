@@ -51,7 +51,7 @@ export function scheduleExpiry(
   onExpire: () => void,
   nowFn: () => number = Date.now,
 ): () => void {
-  let activeTimer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelled = false;
   const expMs = expEpochSec * 1000;
 
@@ -63,7 +63,7 @@ export function scheduleExpiry(
       return;
     }
     const delay = Math.min(remaining, MAX_TIMEOUT_MS);
-    activeTimer = setTimeout(() => {
+    timer = setTimeout(() => {
       if (cancelled) return;
       if (expMs - nowFn() <= 0) onExpire();
       else arm();
@@ -73,18 +73,18 @@ export function scheduleExpiry(
   arm();
   return () => {
     cancelled = true;
-    if (activeTimer !== undefined) clearTimeout(activeTimer);
+    if (timer !== undefined) clearTimeout(timer);
   };
 }
 
 function packetAuth(
   verifier: WsAuthVerifier,
   token: string,
-  initialResult: WsAuthResult,
+  auth: WsAuthResult,
   ttlMs = WS_PACKET_AUTH_TTL_MS,
 ): () => Promise<WsAuthResult> {
   let cached: { result: WsAuthResult; verifiedAt: number } | undefined = {
-    result: initialResult,
+    result: auth,
     verifiedAt: Date.now(),
   };
   let inFlight: Promise<WsAuthResult> | undefined;
@@ -155,26 +155,22 @@ export class WebsocketGateway
     this.logger.log('Khởi tạo WebSocket Gateway thành công');
   }
 
-  private corsPolicy(): boolean | readonly string[] {
-    return (
-      this.configService?.get<AppConfig>('app')?.corsOrigins ?? corsOrigins()
-    );
-  }
-
   async handleConnection(client: AuthedSocket): Promise<void> {
     try {
-      const { auth, headers } = client.handshake as {
+      const { auth: clientAuth, headers } = client.handshake as {
         auth?: { token?: string };
         headers: { authorization?: string; origin?: string };
       };
-      if (!isWsOriginAllowed(headers?.origin, this.corsPolicy())) {
+      const corsPolicy =
+        this.configService?.get<AppConfig>('app')?.corsOrigins ?? corsOrigins();
+      if (!isWsOriginAllowed(headers?.origin, corsPolicy)) {
         this.logger.warn(`Client ${client.id} bị từ chối bởi chính sách CORS`);
         client.disconnect(true);
         return;
       }
 
       const token =
-        auth?.token ??
+        clientAuth?.token ??
         headers.authorization?.replace(/^Bearer\s+/i, '') ??
         null;
 
@@ -187,10 +183,10 @@ export class WebsocketGateway
       }
 
       const verifier = this.authVerifier;
-      const initialResult = await verifier.authenticate(token);
+      const auth = await verifier.authenticate(token);
       if (!client.connected) return;
 
-      const verifyPacket = packetAuth(verifier, token, initialResult);
+      const verifyPacket = packetAuth(verifier, token, auth);
 
       client.use((_packet, next) => {
         void verifyPacket().then(
@@ -205,7 +201,7 @@ export class WebsocketGateway
         );
       });
 
-      const { user, exp } = initialResult;
+      const { user, exp } = auth;
 
       client.userId = user.id;
       client.user = user;

@@ -53,7 +53,13 @@ const VALIDATION_FALLBACK_CODES = new Set<string>([
   'minLength',
   'maxLength',
   'arrayMinSize',
+  'arrayMaxSize',
   'isUuid',
+  'isEnum',
+  'matches',
+  'isPositive',
+  'whitelistValidation',
+  'MISSING_HEADER',
 ]);
 
 type TranslateFn = (key: string, args?: Record<string, unknown>) => string;
@@ -85,67 +91,6 @@ function toCamelField(raw?: string): string | undefined {
   return trimmed.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
 }
 
-function driverName(current: unknown, candidate: unknown): unknown {
-  if (typeof current === 'string' && DB_EXCEPTION_NAMES.has(current)) {
-    return current;
-  }
-  if (typeof candidate === 'string' && DB_EXCEPTION_NAMES.has(candidate)) {
-    return candidate;
-  }
-  if (typeof current === 'string' && current && current !== 'Error') {
-    return current;
-  }
-  if (typeof candidate === 'string' && candidate) return candidate;
-  return current;
-}
-
-function driverShape(err: unknown): DriverErrorShape {
-  const acc: DriverErrorShape = {};
-  const seen = new Set<object>();
-  let cur: unknown = err;
-
-  while (typeof cur === 'object' && cur !== null && seen.size < 6) {
-    if (seen.has(cur)) break;
-    seen.add(cur);
-    const node = cur as DriverErrorShape;
-    acc.name = driverName(acc.name, node.name);
-    acc.code ??= node.code;
-    acc.detail ??= node.detail;
-    acc.table ??= node.table;
-    acc.constraint ??= node.constraint;
-    acc.column ??= node.column;
-    acc.keyPattern ??= node.keyPattern;
-    acc.keyValue ??= node.keyValue;
-    cur = node.previous ?? node.cause;
-  }
-  return acc;
-}
-
-function constraintField(
-  constraint?: string,
-  table?: string,
-): string | undefined {
-  if (!constraint) return undefined;
-  const suffixRe = /_(?:unique|uk|uq|key|fkey|fk|check|chk|idx)$/i;
-  const cleanTable = table?.trim().replace(/^"+|"+$/g, '');
-  if (
-    cleanTable &&
-    constraint.toLowerCase().startsWith(`${cleanTable.toLowerCase()}_`)
-  ) {
-    const rest = constraint.slice(cleanTable.length + 1);
-    const stripped = rest.replace(suffixRe, '');
-    if (stripped && stripped !== rest) return toCamelField(stripped);
-  }
-  // Chuẩn tên constraint phổ biến: <table>_<col>_<unique|key|fkey|check|chk|idx>
-  const match =
-    /^[a-z0-9]+_([a-z0-9_]+)_(?:unique|uk|uq|key|fkey|fk|check|chk|idx)$/i.exec(
-      constraint,
-    );
-  if (match?.[1]) return toCamelField(match[1]);
-  if (constraint.toLowerCase().includes('email')) return 'email';
-  return undefined;
-}
-
 function dbField(driver: DriverErrorShape): string | undefined {
   if (typeof driver.column === 'string' && driver.column.trim()) {
     return toCamelField(driver.column);
@@ -166,8 +111,31 @@ function dbField(driver: DriverErrorShape): string | undefined {
 
   const constraint =
     typeof driver.constraint === 'string' ? driver.constraint : undefined;
-  const table = typeof driver.table === 'string' ? driver.table : undefined;
-  return constraintField(constraint, table);
+  if (!constraint) return undefined;
+
+  const cleanTable =
+    typeof driver.table === 'string'
+      ? driver.table.trim().replace(/^"+|"+$/g, '')
+      : undefined;
+  if (
+    cleanTable &&
+    constraint.toLowerCase().startsWith(`${cleanTable.toLowerCase()}_`)
+  ) {
+    const rest = constraint.slice(cleanTable.length + 1);
+    const stripped = rest.replace(
+      /_(?:unique|uk|uq|key|fkey|fk|check|chk|idx)$/i,
+      '',
+    );
+    if (stripped && stripped !== rest) return toCamelField(stripped);
+  }
+  // Chuẩn tên constraint phổ biến: <table>_<col>_<unique|key|fkey|check|chk|idx>
+  const match =
+    /^[a-z0-9]+_([a-z0-9_]+)_(?:unique|uk|uq|key|fkey|fk|check|chk|idx)$/i.exec(
+      constraint,
+    );
+  if (match?.[1]) return toCamelField(match[1]);
+  if (constraint.toLowerCase().includes('email')) return 'email';
+  return undefined;
 }
 
 function fieldError(
@@ -185,11 +153,58 @@ function fieldError(
   };
 }
 
-function dbError(
-  err: unknown,
-  t: (key: string) => string,
-): ResolvedError | null {
-  const driver = driverShape(err);
+function toError(err: unknown, t: TranslateFn): ResolvedError {
+  if (err instanceof AppError) {
+    return {
+      status: err.status,
+      code: err.code,
+      message: t(err.code, err.args),
+      details: err.details?.map((d) => {
+        const { args, ...detail } = d;
+        const translated = t(d.message, args);
+        const message =
+          translated === d.message && VALIDATION_FALLBACK_CODES.has(d.code)
+            ? t(d.code, args)
+            : translated;
+        return { ...detail, message };
+      }),
+    };
+  }
+
+  const driver: DriverErrorShape = {};
+  const seen = new Set<object>();
+  let cur: unknown = err;
+  while (typeof cur === 'object' && cur !== null && seen.size < 6) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const node = cur as DriverErrorShape;
+    const hasDbName =
+      typeof driver.name === 'string' && DB_EXCEPTION_NAMES.has(driver.name);
+    if (!hasDbName) {
+      if (typeof node.name === 'string' && DB_EXCEPTION_NAMES.has(node.name)) {
+        driver.name = node.name;
+      } else if (
+        !(
+          typeof driver.name === 'string' &&
+          driver.name &&
+          driver.name !== 'Error'
+        ) &&
+        typeof node.name === 'string' &&
+        node.name
+      ) {
+        driver.name = node.name;
+      }
+    }
+    driver.code ??= node.code;
+    driver.detail ??= node.detail;
+    driver.table ??= node.table;
+    driver.constraint ??= node.constraint;
+    driver.column ??= node.column;
+    driver.keyPattern ??= node.keyPattern;
+    driver.keyValue ??= node.keyValue;
+    cur = node.previous ?? node.cause;
+  }
+
   const dbCode = driver.code;
   const errName = typeof driver.name === 'string' ? driver.name : '';
 
@@ -244,57 +259,31 @@ function dbError(
       t,
     );
   }
-  return null;
-}
-
-function httpError(err: HttpException, t: TranslateFn): ResolvedError {
-  const status = err.getStatus();
-  const raw = err.getResponse();
-  const rawMsg =
-    typeof raw === 'string'
-      ? raw
-      : isPlainObject(raw) && 'message' in raw
-        ? raw.message
-        : err.message;
-  if (Array.isArray(rawMsg)) {
-    return {
-      status,
-      code: STATUS_CODES[status] ?? 'VALIDATION_ERROR',
-      message: rawMsg.map((m) => t(String(m))).join(', '),
-    };
-  }
-  const key = typeof rawMsg === 'string' ? rawMsg : err.message;
-  const isCode = /^[A-Z0-9_]+$|^error-[a-z0-9-]+$/.test(key);
-  const translated = t(key);
-  return {
-    status,
-    code: isCode ? key : (STATUS_CODES[status] ?? 'HTTP_ERROR'),
-    message: isCode || translated !== key ? translated : key,
-  };
-}
-
-function toError(err: unknown, t: TranslateFn): ResolvedError {
-  if (err instanceof AppError) {
-    return {
-      status: err.status,
-      code: err.code,
-      message: t(err.code, err.args),
-      details: err.details?.map((d) => {
-        const translated = t(d.message, d.args);
-        const message =
-          translated === d.message && VALIDATION_FALLBACK_CODES.has(d.code)
-            ? t(d.code, d.args)
-            : translated;
-        return { ...d, message };
-      }),
-    };
-  }
-
-  const dbErr = dbError(err, t);
-  if (dbErr) return dbErr;
 
   if (err instanceof HttpException) {
-    return httpError(err, t);
+    const status = err.getStatus();
+    const raw = err.getResponse();
+    const rawMsg =
+      typeof raw === 'string'
+        ? raw
+        : isPlainObject(raw) && 'message' in raw
+          ? raw.message
+          : err.message;
+    if (Array.isArray(rawMsg)) {
+      return {
+        status,
+        code: STATUS_CODES[status] ?? 'VALIDATION_ERROR',
+        message: rawMsg.map((m) => t(String(m))).join(', '),
+      };
+    }
+    const key = typeof rawMsg === 'string' ? rawMsg : err.message;
+    const isCode = /^[A-Z0-9_]+$|^error-[a-z0-9-]+$/.test(key);
+    const translated = t(key);
+    return {
+      status,
+      code: isCode ? key : (STATUS_CODES[status] ?? 'HTTP_ERROR'),
+      message: isCode || translated !== key ? translated : key,
+    };
   }
   if (
     err instanceof Error &&

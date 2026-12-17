@@ -53,7 +53,7 @@ export interface UserProfile {
   lastName: string;
   role: Role;
   provider: AuthProvider;
-  avatar?: string;
+  avatar?: string | null;
   isActive: boolean;
 }
 

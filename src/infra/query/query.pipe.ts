@@ -10,6 +10,7 @@ import {
   fieldKinds,
   type PropScalarKind,
 } from '@/infra/dto/mapper';
+import { withScope } from '@/infra/repositories/common/helpers';
 import {
   ABSOLUTE_MAX_LIMIT,
   DEFAULT_LIMIT,
@@ -34,6 +35,8 @@ export interface QueryPolicy<E> {
   filterable?: readonly (keyof E & string)[];
   sortable?: readonly (keyof E & string)[];
   searchable?: readonly (keyof E & string)[];
+  searchWords?: boolean;
+  maxFilterValues?: number;
   selectable?: readonly (keyof E & string)[];
   defaultSort?: Partial<Record<keyof E & string, SortOrder>>;
   defaultLimit?: number;
@@ -87,6 +90,7 @@ export const FILTER_OPS = [
   'ilike',
   'between',
   'null',
+  'isNull',
 ] as const;
 
 export type FilterOp = (typeof FILTER_OPS)[number];
@@ -114,8 +118,15 @@ function badQuery(code: string, field: string): never {
   throw AppError.badRequest(code, [{ field, code, message: code }]);
 }
 
-function badField(field: string, code: string, message = code): never {
-  throw AppError.badRequest('VALIDATION_ERROR', [{ field, code, message }]);
+function badField(
+  field: string,
+  code: string,
+  message = code,
+  args?: Record<string, unknown>,
+): never {
+  throw AppError.badRequest('VALIDATION_ERROR', [
+    { field, code, message, ...(args && { args }) },
+  ]);
 }
 
 function asText(raw: unknown, field: string): string {
@@ -126,13 +137,13 @@ function asText(raw: unknown, field: string): string {
   ) {
     return String(raw);
   }
-  badField(field, 'INVALID_SCALAR', `${field} phải là giá trị đơn`);
+  badField(field, 'INVALID_SCALAR');
 }
 
 function asBool(raw: unknown, field: string): boolean {
   if (raw === true || raw === 'true') return true;
   if (raw === false || raw === 'false') return false;
-  badField(field, 'INVALID_BOOLEAN', `${field} phải là boolean`);
+  badField(field, 'INVALID_BOOLEAN');
 }
 
 function asScalar(
@@ -151,7 +162,7 @@ function asScalar(
     const trimmed = str.trim();
     const n = Number(trimmed);
     if (!trimmed || !Number.isFinite(n)) {
-      badField(field, 'INVALID_NUMBER', `${field} phải là số`);
+      badField(field, 'INVALID_NUMBER');
     }
     return n;
   }
@@ -168,11 +179,9 @@ function asScalar(
 function asInt(raw: unknown, field: string, min: number, max?: number): number {
   const n = Number(asText(raw, field).trim());
   if (!Number.isInteger(n) || n < min || (max !== undefined && n > max)) {
-    const msg =
-      max !== undefined
-        ? `${field} phải trong khoảng ${min}..${max}`
-        : `${field} >= ${min}`;
-    badField(field, 'INVALID_RANGE', msg);
+    if (max === undefined)
+      badField(field, 'INVALID_RANGE', `${field} >= ${min}`);
+    badField(field, 'INVALID_RANGE', 'QUERY_VALUE_RANGE', { field, min, max });
   }
   return n;
 }
@@ -187,6 +196,7 @@ function splitValues(
   val: unknown,
   field: string,
   fieldKind?: PropScalarKind,
+  maxValues?: number,
 ): (string | number | boolean | null)[] {
   const raw = Array.isArray(val)
     ? val
@@ -194,93 +204,123 @@ function splitValues(
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+  if (maxValues && raw.length > maxValues) {
+    badField(field, 'TOO_MANY_VALUES', 'TOO_MANY_VALUES', { max: maxValues });
+  }
   return raw.map((item) => asScalar(item, field, fieldKind));
 }
 
-function filterClause(
-  field: string,
-  op: FilterOp,
-  val: unknown,
-  fieldKind?: PropScalarKind,
-): Record<string, unknown> {
-  switch (op) {
-    case 'eq':
-      return { [field]: asScalar(val, field, fieldKind) };
-    case 'null':
-      return { [field]: asBool(val, field) ? null : { $ne: null } };
-    case 'like':
-    case 'ilike':
-      return { [field]: { [`$${op}`]: `%${escapeLike(asText(val, field))}%` } };
-    case 'in':
-    case 'nin':
-      return { [field]: { [`$${op}`]: splitValues(val, field, fieldKind) } };
-    case 'between': {
-      const bounds = splitValues(val, field, fieldKind);
-      if (bounds.length !== 2 || bounds[0] === null || bounds[1] === null) {
-        badField(field, 'INVALID_RANGE', `${field} between cần đúng 2 mốc`);
-      }
-      return { [field]: { $gte: bounds[0], $lte: bounds[1] } };
-    }
-    default:
-      return { [field]: { [`$${op}`]: asScalar(val, field, fieldKind) } };
-  }
-}
-
-function parseConditions(
-  rawObj: unknown,
-  pushClause: (field: string, op: string, val: unknown) => void,
-): void {
-  let parsed: unknown = rawObj;
-  if (typeof rawObj === 'string') {
-    try {
-      parsed = JSON.parse(rawObj) as unknown;
-    } catch {
-      badField('condition', 'INVALID_JSON');
-    }
-  }
-  if (!isPlainObject(parsed)) badField('condition', 'INVALID_OBJECT');
-  for (const [field, rawVal] of Object.entries(parsed)) {
-    if (rawVal === undefined) continue;
-    checkToken(field, field);
-    if (!isPlainObject(rawVal)) {
-      pushClause(field, 'eq', rawVal);
-      continue;
-    }
-    for (const [op, opVal] of Object.entries(rawVal)) {
-      if (opVal !== undefined) pushClause(field, op, opVal);
-    }
-  }
-}
+const MAX_SEARCH_LENGTH = 200;
+const MAX_SEARCH_WORDS = 12;
 
 function parseFilterClauses(
   query: Record<string, unknown>,
   filterable: ReadonlySet<string>,
-  searchable: readonly string[],
   kinds: Readonly<Record<string, PropScalarKind>>,
+  policy: QueryPolicy<Record<string, unknown>>,
 ): Record<string, unknown>[] {
+  const { searchable = [], searchWords, maxFilterValues } = policy;
   const clauses: Record<string, unknown>[] = [];
   const pushClause = (field: string, opRaw: string, val: unknown): void => {
     checkToken(field, field);
     checkToken(opRaw, field);
     if (!OP_SET.has(opRaw)) badQuery('QUERY_OPERATOR_NOT_ALLOWED', field);
     if (!filterable.has(field)) badQuery('QUERY_FIELD_NOT_ALLOWED', field);
-    clauses.push(filterClause(field, opRaw as FilterOp, val, kinds[field]));
+
+    const op = opRaw as FilterOp;
+    const fieldKind = kinds[field];
+    switch (op) {
+      case 'eq':
+        clauses.push({ [field]: asScalar(val, field, fieldKind) });
+        return;
+      case 'null':
+      case 'isNull':
+        clauses.push({ [field]: asBool(val, field) ? null : { $ne: null } });
+        return;
+      case 'like':
+      case 'ilike':
+        if (fieldKind && fieldKind !== 'string' && fieldKind !== 'enum') {
+          badQuery('QUERY_OPERATOR_NOT_ALLOWED', field);
+        }
+        clauses.push({
+          [field]: { [`$${op}`]: `%${escapeLike(asText(val, field))}%` },
+        });
+        return;
+      case 'in':
+      case 'nin':
+        clauses.push({
+          [field]: {
+            [`$${op}`]: splitValues(val, field, fieldKind, maxFilterValues),
+          },
+        });
+        return;
+      case 'between': {
+        const bounds = splitValues(val, field, fieldKind);
+        if (bounds.length !== 2 || bounds[0] === null || bounds[1] === null) {
+          badField(field, 'INVALID_RANGE', `${field} between cần đúng 2 mốc`);
+        }
+        clauses.push({ [field]: { $gte: bounds[0], $lte: bounds[1] } });
+        return;
+      }
+      default:
+        clauses.push({
+          [field]: { [`$${op}`]: asScalar(val, field, fieldKind) },
+        });
+    }
   };
 
   for (const [key, val] of Object.entries(query)) {
-    if (val === undefined) continue;
+    if (val === undefined || !key.startsWith('filter[')) continue;
     const match = BRACKET_RE.exec(key);
-    if (match) pushClause(match[1] ?? '', match[2] ?? 'eq', val);
+    if (!match) badField('filter', 'INVALID_FIELD');
+    pushClause(match[1] ?? '', match[2] ?? 'eq', val);
   }
   for (const rawObj of [query.filter, query.condition]) {
-    if (rawObj !== undefined) parseConditions(rawObj, pushClause);
+    if (rawObj === undefined) continue;
+    let parsed: unknown = rawObj;
+    if (typeof rawObj === 'string') {
+      try {
+        parsed = JSON.parse(rawObj) as unknown;
+      } catch {
+        badField('condition', 'INVALID_JSON');
+      }
+    }
+    if (!isPlainObject(parsed)) badField('condition', 'INVALID_OBJECT');
+    for (const [field, rawVal] of Object.entries(parsed)) {
+      if (rawVal === undefined) continue;
+      checkToken(field, field);
+      if (!isPlainObject(rawVal)) {
+        pushClause(field, 'eq', rawVal);
+        continue;
+      }
+      const entries = Object.entries(rawVal).filter(([, v]) => v !== undefined);
+      if (!entries.length) badField(field, 'INVALID_OBJECT');
+      for (const [op, opVal] of entries) {
+        pushClause(field, op, opVal);
+      }
+    }
   }
-  if (typeof query.q === 'string' && query.q.trim()) {
+  const keyword = query.q ?? query.search;
+  if (keyword !== undefined && typeof keyword !== 'string') {
+    badField('q', 'INVALID_SCALAR');
+  }
+  const search = keyword?.trim();
+  if (search) {
     if (!searchable.length) badQuery('QUERY_SEARCH_NOT_ALLOWED', 'q');
-    const pattern = `%${escapeLike(query.q.trim())}%`;
-    clauses.push({
-      $or: searchable.map((f) => ({ [f]: { $ilike: pattern } })),
-    });
+    if (searchWords && search.length > MAX_SEARCH_LENGTH) {
+      badField('q', 'TOO_LONG', 'TOO_LONG', { max: MAX_SEARCH_LENGTH });
+    }
+    const words = searchWords ? [...new Set(search.split(/\s+/))] : [search];
+    if (words.length > MAX_SEARCH_WORDS)
+      badField('q', 'TOO_MANY_WORDS', 'TOO_MANY_WORDS', {
+        max: MAX_SEARCH_WORDS,
+      });
+    for (const word of words) {
+      const pattern = `%${escapeLike(word)}%`;
+      clauses.push({
+        $or: searchable.map((f) => ({ [f]: { $ilike: pattern } })),
+      });
+    }
   }
   return clauses;
 }
@@ -466,8 +506,8 @@ export function parseQueryInput<E extends BaseRecord>(
   const clauses = parseFilterClauses(
     query,
     new Set<string>(cfg?.filterable ?? meta?.filterable ?? []),
-    cfg?.searchable ?? meta?.searchable ?? [],
     kinds,
+    { ...cfg, searchable: cfg?.searchable ?? meta?.searchable },
   );
   const select = parseSelectFields(query.fields, resource);
   return {
@@ -515,20 +555,11 @@ export function applyScope<E extends BaseRecord>(
   const withDeleted = canViewDeleted(parsed.wantsDeleted, resource, user);
   const scoped = scopeClause(resource.scope, user);
   if ('where' in parsed) {
-    const where: WhereFilter<E> = !scoped
-      ? parsed.where
-      : Object.keys(parsed.where).length === 0
-        ? (scoped as WhereFilter<E>)
-        : Array.isArray(parsed.where.$and)
-          ? ({
-              $and: [
-                ...(parsed.where.$and as readonly WhereFilter<E>[]),
-                scoped,
-              ],
-            } as WhereFilter<E>)
-          : ({ $and: [parsed.where, scoped] } as WhereFilter<E>);
     return {
-      where,
+      where: withScope(
+        parsed.where,
+        (scoped ?? undefined) as WhereFilter<E> | undefined,
+      ),
       sort: parsed.sort,
       ...(parsed.select && { select: parsed.select }),
       page: parsed.page,

@@ -105,8 +105,7 @@ export type SettingValue<K extends SettingKey = SettingKey> = InstanceType<
   (typeof SETTING_SCHEMA)[K]
 >;
 
-export const SettingKey = Object.freeze(
-  Object.fromEntries(Object.keys(SETTING_SCHEMA).map((key) => [key, key])) as {
-    readonly [K in SettingKey]: K;
-  },
-);
+export const SettingKey = {
+  MAINTENANCE_SETTINGS: 'MAINTENANCE_SETTINGS',
+  GENERAL_INFO: 'GENERAL_INFO',
+} as const satisfies { readonly [K in SettingKey]: K };

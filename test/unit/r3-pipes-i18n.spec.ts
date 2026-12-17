@@ -555,6 +555,18 @@ describe('R2 & R3 Acceptance — Lookup Consolidation, Pipes, DTOs & i18n Format
         ) {
           return parsed;
         }
+
+        @Post('missing-header')
+        missingHeader() {
+          throw AppError.badRequest('IMPORT_INVALID_HEADERS', [
+            {
+              field: 'email',
+              code: 'MISSING_HEADER',
+              message: 'Thiếu cột bắt buộc "Email"',
+              args: { label: 'Email' },
+            },
+          ]);
+        }
       }
 
       const mod = await Test.createTestingModule({
@@ -690,6 +702,46 @@ describe('R2 & R3 Acceptance — Lookup Consolidation, Pipes, DTOs & i18n Format
           code: 'INVALID_RANGE',
           message: 'score between cần đúng 2 mốc',
         });
+
+        for (const [lang, expectedLimitMsg, expectedHeaderMsg] of [
+          [
+            'vi',
+            'limit phải nằm trong khoảng từ 1 đến 100.',
+            'Thiếu cột bắt buộc "Email"',
+          ],
+          [
+            'en',
+            'limit must be between 1 and 100.',
+            'Missing required column "Email"',
+          ],
+        ] as const) {
+          const limitRes = await fetch(`${base}/query-range?limit=999`, {
+            headers: { 'x-custom-lang': lang },
+          });
+          expect(limitRes.status).toBe(400);
+          const limitBody = (await limitRes.json()) as {
+            error: { details?: unknown[] };
+          };
+          expect(limitBody.error.details?.[0]).toEqual({
+            field: 'limit',
+            code: 'INVALID_RANGE',
+            message: expectedLimitMsg,
+          });
+
+          const headerRes = await fetch(`${base}/missing-header`, {
+            method: 'POST',
+            headers: { 'x-custom-lang': lang },
+          });
+          expect(headerRes.status).toBe(400);
+          const headerBody = (await headerRes.json()) as {
+            error: { details?: unknown[] };
+          };
+          expect(headerBody.error.details?.[0]).toEqual({
+            field: 'email',
+            code: 'MISSING_HEADER',
+            message: expectedHeaderMsg,
+          });
+        }
       } finally {
         await app.close();
       }

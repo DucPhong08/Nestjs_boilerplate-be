@@ -18,27 +18,28 @@ export class AuditLogQueueService {
   ) {}
 
   dispatch(data: LogActionData): void {
-    if (this.auditQueue) {
-      this.auditQueue
-        .add(
-          AuditLogJob.PROCESS_BATCH,
-          { log: data },
-          {
-            attempts: 3,
-            backoff: 1000,
-            removeOnComplete: 100,
-            removeOnFail: 500,
-          },
-        )
-        .catch((error) => {
-          this.logger.error('Failed to dispatch audit log to queue:', error);
-        });
-    } else {
-      this.auditLogService.log(data).catch((error) => {
+    if (!this.auditQueue) {
+      this.auditLogService.log(data).catch((err) => {
         this.logger.error(
-          `Direct audit log write failed: ${(error as Error).message}`,
+          `Direct audit log write failed: ${(err as Error).message}`,
         );
       });
+      return;
     }
+
+    this.auditQueue
+      .add(
+        AuditLogJob.PROCESS_BATCH,
+        { log: data },
+        {
+          attempts: 3,
+          backoff: 1000,
+          removeOnComplete: 100,
+          removeOnFail: 500,
+        },
+      )
+      .catch((err) => {
+        this.logger.error('Failed to dispatch audit log to queue:', err);
+      });
   }
 }

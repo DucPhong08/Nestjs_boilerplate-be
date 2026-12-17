@@ -6,12 +6,13 @@ import ms, { type StringValue } from 'ms';
 import { AppError } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import type { AuthConfig } from '@/config/configuration';
+import { InjectRepository } from '@/infra/repositories/common/repository';
 import type { User } from '@/modules/users/entities/user.entity';
 import type { JwtPayload, RequestMeta, TokenPair } from '../auth.types';
-import type { SessionEntity } from '../entities/session.entity';
-import {
+import { SessionEntity } from '../entities/session.entity';
+import type {
   SessionRepository,
-  type SessionWithUser,
+  SessionWithUser,
 } from '../repositories/session.repository';
 
 @Injectable()
@@ -20,7 +21,7 @@ export class SessionService {
   private readonly refreshTtlMs: number;
 
   constructor(
-    private readonly repo: SessionRepository,
+    @InjectRepository(SessionEntity) private readonly repo: SessionRepository,
     private readonly jwtService: JwtService,
     configService: ConfigService,
   ) {
@@ -61,15 +62,14 @@ export class SessionService {
   }
 
   verifyAccess(token: string): JwtPayload {
+    let payload: JwtPayload | undefined;
     try {
-      const payload = this.jwtService.verify<JwtPayload>(token);
-      if (!payload) {
-        throw AppError.unauthorized('error-invalid-token');
-      }
-      return payload;
+      payload = this.jwtService.verify<JwtPayload>(token);
     } catch {
       throw AppError.unauthorized('error-invalid-token');
     }
+    if (!payload) throw AppError.unauthorized('error-invalid-token');
+    return payload;
   }
 
   async create(

@@ -142,7 +142,7 @@ export function Field(opts: FieldOptions = {}): PropertyDecorator {
   return (target: object, propertyKey: string | symbol) => {
     const key = String(propertyKey);
     const ctor = target.constructor;
-    const existing =
+    const props =
       (Reflect.getOwnMetadata(FIELD_PROPS_KEY, ctor) as
         | Record<string, EntityPropMeta>
         | undefined) ?? {};
@@ -151,7 +151,7 @@ export function Field(opts: FieldOptions = {}): PropertyDecorator {
     Reflect.defineMetadata(
       FIELD_PROPS_KEY,
       {
-        ...existing,
+        ...props,
         [key]: {
           ...opts,
           name: key,
@@ -179,10 +179,10 @@ export function getEntityProps(
   }
   const merged: Record<string, EntityPropMeta | undefined> = {};
   for (const cls of chain) {
-    const fieldProps = Reflect.getOwnMetadata(FIELD_PROPS_KEY, cls) as
+    const own = Reflect.getOwnMetadata(FIELD_PROPS_KEY, cls) as
       | Record<string, EntityPropMeta>
       | undefined;
-    if (fieldProps) Object.assign(merged, fieldProps);
+    if (own) Object.assign(merged, own);
   }
   return merged;
 }
@@ -211,35 +211,6 @@ export type ExcelColumnOptions = Omit<ColumnDef, 'type'> & {
 interface RawColumnEntry {
   key: string;
   opts: ExcelColumnOptions;
-}
-
-function excelColMeta(
-  key: string,
-  opts: ExcelColumnOptions,
-  designType: unknown,
-  prop: EntityPropMeta | undefined,
-): Pick<ColumnDef, 'type' | 'required'> {
-  const rawType = typeof prop?.type === 'string' ? prop.type.toLowerCase() : '';
-  let type: ColumnType = 'string';
-  if (opts.type) type = opts.type;
-  else if (opts.enumLabels) type = 'enum';
-  else if (designType === Date || EXCEL_DATE_TYPES.has(rawType)) type = 'date';
-  else if (designType === Boolean || rawType === 'boolean') type = 'boolean';
-  else if (designType === Number || EXCEL_NUMBER_TYPES.has(rawType)) {
-    type = 'number';
-  } else if (rawType === 'email' || key === 'email' || key.endsWith('Email')) {
-    type = 'email';
-  }
-
-  const required =
-    opts.required !== undefined
-      ? opts.required
-      : opts.import === false
-        ? false
-        : prop
-          ? !prop.nullable && !prop.optional && prop.default === undefined
-          : Boolean(opts.key);
-  return { type, required };
 }
 
 export function ExcelColumn(opts: ExcelColumnOptions): PropertyDecorator {
@@ -275,11 +246,11 @@ export function getExcelColumns(
   let count = 0;
 
   for (const cls of chain) {
-    const entries =
+    const cols =
       (Reflect.getOwnMetadata(EXCEL_COLUMNS_KEY, cls) as
         | RawColumnEntry[]
         | undefined) ?? [];
-    for (const { key, opts } of entries) {
+    for (const { key, opts } of cols) {
       const designType: unknown =
         Reflect.getMetadata('design:type', cls.prototype as object, key) ??
         (sourceEntity
@@ -289,9 +260,42 @@ export function getExcelColumns(
               key,
             )
           : undefined);
+      const prop = entityProps[key];
+      const rawType =
+        typeof prop?.type === 'string' ? prop.type.toLowerCase() : '';
+      let type: ColumnType = 'string';
+      if (opts.type) type = opts.type;
+      else if (opts.enumLabels) type = 'enum';
+      else if (designType === Date || EXCEL_DATE_TYPES.has(rawType)) {
+        type = 'date';
+      } else if (designType === Boolean || rawType === 'boolean') {
+        type = 'boolean';
+      } else if (designType === Number || EXCEL_NUMBER_TYPES.has(rawType)) {
+        type = 'number';
+      } else if (
+        rawType === 'email' ||
+        key === 'email' ||
+        key.endsWith('Email')
+      ) {
+        type = 'email';
+      }
+
+      let required: boolean;
+      if (opts.required !== undefined) {
+        required = opts.required;
+      } else if (opts.import === false) {
+        required = false;
+      } else if (prop) {
+        required =
+          !prop.nullable && !prop.optional && prop.default === undefined;
+      } else {
+        required = Boolean(opts.key);
+      }
+
       out[key] = {
         ...opts,
-        ...excelColMeta(key, opts, designType, entityProps[key]),
+        type,
+        required,
         order: opts.order ?? count++,
       };
     }

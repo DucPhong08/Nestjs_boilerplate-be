@@ -10,7 +10,7 @@ export const DB_CONTEXTS = {
 } as const;
 
 export type DbContext = (typeof DB_CONTEXTS)[keyof typeof DB_CONTEXTS];
-export const DB_CONTEXT_NAMES = Object.values(DB_CONTEXTS) as DbContext[];
+export const DB_CONTEXT_NAMES: DbContext[] = Object.values(DB_CONTEXTS);
 
 export const REPO_DRIVERS = {
   RAW: 'raw',
@@ -132,9 +132,7 @@ export interface ActionContext<E extends object = Record<string, unknown>> {
 export interface QueryOptions<E extends object = object> {
   select?: readonly (keyof E & string)[];
   populate?: readonly string[];
-  sort?:
-    | Partial<Record<keyof E & string, SortOrder>>
-    | Record<string, SortOrder>;
+  sort?: Record<string, SortOrder>;
   limit?: number;
   page?: number;
   withTotal?: boolean;

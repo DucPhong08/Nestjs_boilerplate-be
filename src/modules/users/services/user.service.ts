@@ -2,13 +2,16 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { Role } from '@/common/constants';
+import { AppError } from '@/common/errors/app.error';
 import { cleanEmail } from '@/common/utils';
-import type { AuthConfig } from '@/config/configuration';
+import { DEFAULT_BCRYPT_ROUNDS, type AuthConfig } from '@/config/configuration';
 import { num } from '@/config/env';
-import type {
-  ActionContext,
-  BulkResult,
-  WhereFilter,
+import { withScope } from '@/infra/repositories/common/helpers';
+import {
+  InjectRepository,
+  type ActionContext,
+  type BulkResult,
+  type WhereFilter,
 } from '@/infra/repositories/common/repository';
 import { BaseService } from '@/infra/services/base.service';
 import type { OAuthProfile } from '@/modules/auth/auth.types';
@@ -19,7 +22,7 @@ import type {
   UpdateUserDto,
 } from '../dto/user.dto';
 import { User } from '../entities/user.entity';
-import { UserRepository } from '../repositories/user.repository';
+import type { UserRepository } from '../repositories/user.repository';
 
 @Injectable()
 export class UserService extends BaseService<
@@ -29,28 +32,59 @@ export class UserService extends BaseService<
   UserRepository
 > {
   constructor(
-    userRepo: UserRepository,
+    @InjectRepository(User) userRepo: UserRepository,
     private readonly config: ConfigService,
   ) {
     super(userRepo);
   }
 
   private hash(raw: string): Promise<string> {
-    const rounds = this.config.get<AuthConfig>('auth')?.bcryptRounds ?? 10;
+    const rounds =
+      this.config.get<AuthConfig>('auth')?.bcryptRounds ??
+      DEFAULT_BCRYPT_ROUNDS;
     return bcrypt.hash(raw, rounds);
   }
 
   async create(dto: CreateUserDto, ctx?: ActionContext<User>): Promise<User> {
-    const email = cleanEmail(dto.email);
-    const password = await this.hash(dto.password);
-    return super.create({ ...dto, email, password }, ctx);
+    return super.create(
+      {
+        ...dto,
+        email: cleanEmail(dto.email),
+        password: await this.hash(dto.password),
+      },
+      ctx,
+    );
   }
 
-  private async toUpdateDto(dto: UpdateUserDto): Promise<UpdateUserDto> {
-    const next: UpdateUserDto = { ...dto };
-    if (next.email) next.email = cleanEmail(next.email);
-    if (next.password) next.password = await this.hash(next.password);
-    return next;
+  summary() {
+    return this.repo.summary();
+  }
+
+  private async updateArgs(
+    dto: UpdateUserDto,
+    ctx?: ActionContext<User>,
+  ): Promise<[UpdateUserDto, ActionContext<User> | undefined]> {
+    let nextCtx = ctx;
+    if (dto.isActive !== undefined) {
+      if (ctx?.user?.role !== Role.ADMIN) throw AppError.forbidden();
+      nextCtx = {
+        ...ctx,
+        scope: withScope<User>(
+          { role: Role.USER, id: { $ne: ctx.user.id } },
+          ctx.scope,
+        ),
+      };
+    }
+
+    const nextDto: UpdateUserDto = {
+      ...dto,
+      ...(dto.email ? { email: cleanEmail(dto.email) } : undefined),
+      ...(dto.password
+        ? { password: await this.hash(dto.password) }
+        : undefined),
+    };
+
+    return [nextDto, nextCtx];
   }
 
   async updateById(
@@ -58,7 +92,7 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateById(id, await this.toUpdateDto(dto), ctx);
+    return super.updateById(id, ...(await this.updateArgs(dto, ctx)));
   }
 
   async updateOne(
@@ -66,7 +100,7 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateOne(where, await this.toUpdateDto(dto), ctx);
+    return super.updateOne(where, ...(await this.updateArgs(dto, ctx)));
   }
 
   async updateMany(
@@ -74,7 +108,7 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<BulkResult> {
-    return super.updateMany(where, await this.toUpdateDto(dto), ctx);
+    return super.updateMany(where, ...(await this.updateArgs(dto, ctx)));
   }
 
   updateProfile(
@@ -132,7 +166,7 @@ export class UserService extends BaseService<
   }
 
   static async hashImportRows(rows: ImportUserDto[]): Promise<Partial<User>[]> {
-    const rounds = num('BCRYPT_ROUNDS') ?? 10;
+    const rounds = num('BCRYPT_ROUNDS') ?? DEFAULT_BCRYPT_ROUNDS;
     const out: Partial<User>[] = [];
     const batchSize = 32;
     for (let i = 0; i < rows.length; i += batchSize) {

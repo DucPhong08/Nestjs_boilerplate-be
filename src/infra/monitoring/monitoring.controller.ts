@@ -26,41 +26,6 @@ interface OrmConnHandle {
   };
 }
 
-async function checkPgPool(pool: PgPool): Promise<'up' | 'down'> {
-  try {
-    await pool.query('SELECT 1');
-    return 'up';
-  } catch {
-    return 'down';
-  }
-}
-
-async function checkOrmHandle(orm: OrmConnHandle): Promise<'up' | 'down'> {
-  try {
-    const conn = orm.em.getConnection();
-    const isMongo = Boolean(
-      orm.em.getPlatform?.()?.usesDifferentSerializedPrimaryKey?.() ||
-      typeof conn.getDb === 'function',
-    );
-    if (isMongo) {
-      if (typeof conn.isConnected === 'function') {
-        return (await conn.isConnected()) ? 'up' : 'down';
-      }
-      return 'up';
-    }
-    if (typeof conn.execute === 'function') {
-      await conn.execute('SELECT 1');
-      return 'up';
-    }
-    if (typeof conn.isConnected === 'function') {
-      return (await conn.isConnected()) ? 'up' : 'down';
-    }
-    return 'up';
-  } catch {
-    return 'down';
-  }
-}
-
 @ApiTags('monitoring')
 @Controller('monitoring')
 export class MonitoringController {
@@ -94,20 +59,38 @@ export class MonitoringController {
 
     for (const [name, pool] of Object.entries(this.pools ?? {})) {
       if (!pool) continue;
-      const state = await checkPgPool(pool);
+      let state: 'up' | 'down' = 'up';
+      try {
+        await pool.query('SELECT 1');
+      } catch {
+        state = 'down';
+      }
       dbChecks[name] = state;
       if (state === 'down') allDbUp = false;
     }
 
-    if (this.orms?.length) {
-      for (let idx = 0; idx < this.orms.length; idx++) {
-        const orm = this.orms[idx];
-        const name = ORM_CONTEXT_NAMES[idx] ?? `orm_${idx}`;
-        if (!orm || dbChecks[name]) continue;
-        const state = await checkOrmHandle(orm);
-        dbChecks[name] = state;
-        if (state === 'down') allDbUp = false;
+    for (const [idx, orm] of (this.orms ?? []).entries()) {
+      const name = ORM_CONTEXT_NAMES[idx] ?? `orm_${idx}`;
+      if (!orm || dbChecks[name]) continue;
+      let state: 'up' | 'down' = 'up';
+      try {
+        const conn = orm.em.getConnection();
+        const isMongo = Boolean(
+          orm.em.getPlatform?.()?.usesDifferentSerializedPrimaryKey?.() ||
+          typeof conn.getDb === 'function',
+        );
+        if (isMongo && typeof conn.isConnected === 'function') {
+          state = (await conn.isConnected()) ? 'up' : 'down';
+        } else if (!isMongo && typeof conn.execute === 'function') {
+          await conn.execute('SELECT 1');
+        } else if (!isMongo && typeof conn.isConnected === 'function') {
+          state = (await conn.isConnected()) ? 'up' : 'down';
+        }
+      } catch {
+        state = 'down';
       }
+      dbChecks[name] = state;
+      if (state === 'down') allDbUp = false;
     }
 
     const redis = this.cache ? await this.cache.ping() : 'disabled';
@@ -126,8 +109,8 @@ export class MonitoringController {
   @Get('stats')
   @Authorize(Role.ADMIN)
   stats() {
-    const memUsage = process.memoryUsage();
-    const cpuUsage = process.cpuUsage();
+    const mem = process.memoryUsage();
+    const cpu = process.cpuUsage();
 
     return {
       worker: {
@@ -135,18 +118,15 @@ export class MonitoringController {
         uptime: process.uptime(),
       },
       memory: {
-        rss: memUsage.rss,
-        heapTotal: memUsage.heapTotal,
-        heapUsed: memUsage.heapUsed,
-        external: memUsage.external,
-        heapUsedPercent: (
-          (memUsage.heapUsed / memUsage.heapTotal) *
-          100
-        ).toFixed(2),
+        rss: mem.rss,
+        heapTotal: mem.heapTotal,
+        heapUsed: mem.heapUsed,
+        external: mem.external,
+        heapUsedPercent: ((mem.heapUsed / mem.heapTotal) * 100).toFixed(2),
       },
       cpu: {
-        user: cpuUsage.user,
-        system: cpuUsage.system,
+        user: cpu.user,
+        system: cpu.system,
       },
       system: {
         platform: process.platform,

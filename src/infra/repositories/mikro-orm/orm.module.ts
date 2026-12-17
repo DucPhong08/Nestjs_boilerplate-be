@@ -8,14 +8,19 @@ import {
   type OnModuleInit,
   type Type,
 } from '@nestjs/common';
-import { MikroORM, type EntityManager, type Options } from '@mikro-orm/core';
+import {
+  MikroORM,
+  RequestContext,
+  type EntityManager,
+  type Options,
+} from '@mikro-orm/core';
 import { MongoDriver } from '@mikro-orm/mongodb';
 import {
   InjectMikroORM,
   MikroOrmModule,
   getMikroORMToken as getNestMikroORMToken,
 } from '@mikro-orm/nestjs';
-import { PostgreSqlDriver } from '@mikro-orm/postgresql';
+import { PostgreSqlDriver, SqlEntityManager } from '@mikro-orm/postgresql';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { bool, isProd, num, required, str } from '@/config/env';
@@ -238,9 +243,17 @@ export function activeEm(
   tx?: TxHandle,
   detached?: boolean,
 ): EntityManager {
-  if (tx !== undefined && tx !== null) return narrowMikroEm(tx)!;
-  if (detached) return rootEm.fork({ clear: true });
-  return txStorage.getStore()?.get(scopeKey) ?? rootEm.fork({ clear: true });
+  const explicit = narrowMikroEm(tx);
+  if (explicit) return explicit;
+  if (!detached) {
+    const current = txStorage.getStore()?.get(scopeKey);
+    if (current) return current;
+    const request = RequestContext.getEntityManager(rootEm.name);
+    if (rootEm.global && request?.getDriver() === rootEm.getDriver()) {
+      return request;
+    }
+  }
+  return rootEm.fork({ clear: true });
 }
 
 export function runMikroTx<T>(
@@ -249,19 +262,14 @@ export function runMikroTx<T>(
   fn: (tx: TxHandle) => Promise<T>,
   existingTx?: TxHandle,
 ): Promise<T> {
-  const active =
-    narrowMikroEm(existingTx) ?? txStorage.getStore()?.get(scopeKey);
-  if (isMongoEm(rootEm) && active?.getTransactionContext()) {
-    const next = new Map(txStorage.getStore());
-    next.set(scopeKey, active);
-    return txStorage.run(next, () => fn(active));
-  }
-  const base = active ?? rootEm.fork({ clear: true });
-  return base.transactional((txEm) => {
+  const base = activeEm(rootEm, scopeKey, existingTx);
+  const run = (txEm: EntityManager) => {
     const next = new Map(txStorage.getStore());
     next.set(scopeKey, txEm);
     return txStorage.run(next, () => fn(txEm));
-  });
+  };
+  if (isMongoEm(rootEm) && base.getTransactionContext()) return run(base);
+  return base.transactional(run);
 }
 
 export async function execMikroRaw<R>(
@@ -269,13 +277,11 @@ export async function execMikroRaw<R>(
   sql: string,
   params: readonly unknown[],
 ): Promise<R[]> {
-  if (isMongoEm(em)) {
+  if (!(em instanceof SqlEntityManager)) {
     throw AppError.badRequest('QUERY_BUILDER_REQUIRES_SQL_DRIVER');
   }
   const compiled = toQmarkSql(sql, params);
-  const res: unknown = await em
-    .getConnection()
-    .execute(compiled.sql, compiled.params, 'all', em.getTransactionContext());
+  const res: unknown = await em.execute(compiled.sql, compiled.params);
   if (Array.isArray(res)) return res as R[];
   if (
     typeof res === 'object' &&
@@ -295,32 +301,28 @@ export class MigrationService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     await Promise.all(
-      this.orms.map((orm, idx) => {
+      this.orms.map(async (orm, idx) => {
         const name = ORM_CONTEXT_NAMES[idx];
-        return name ? this.migrate(name, orm) : Promise.resolve();
+        if (!name || orm.config.get('driver') !== PostgreSqlDriver) return;
+
+        const prefix = `DB_${name.toUpperCase()}_`;
+        if (!isProd() && bool(`${prefix}SYNC_SCHEMA`)) {
+          await orm.schema.updateSchema();
+          this.logger.warn(`[${name}] đã sync schema (không qua migration)`);
+          return;
+        }
+
+        const autoMigrate =
+          bool(`${prefix}AUTO_MIGRATE`) ?? bool('DB_AUTO_MIGRATE') ?? false;
+        if (!autoMigrate) return;
+
+        const pending = await orm.migrator.getPendingMigrations();
+        if (!pending.length) return;
+
+        await orm.migrator.up();
+        this.logger.log(`[${name}] đã chạy ${pending.length} migration`);
       }),
     );
-  }
-
-  private async migrate(name: OrmContext, orm: MikroORM): Promise<void> {
-    if (orm.config.get('driver') !== PostgreSqlDriver) return;
-
-    const prefix = `DB_${name.toUpperCase()}_`;
-    if (!isProd() && bool(`${prefix}SYNC_SCHEMA`)) {
-      await orm.schema.updateSchema();
-      this.logger.warn(`[${name}] đã sync schema (không qua migration)`);
-      return;
-    }
-
-    const autoMigrate =
-      bool(`${prefix}AUTO_MIGRATE`) ?? bool('DB_AUTO_MIGRATE') ?? false;
-    if (!autoMigrate) return;
-
-    const pending = await orm.migrator.getPendingMigrations();
-    if (!pending.length) return;
-
-    await orm.migrator.up();
-    this.logger.log(`[${name}] đã chạy ${pending.length} migration`);
   }
 }
 
@@ -389,7 +391,7 @@ const ormFactoryProvider = {
 
 @Global()
 @Module({
-  imports: [...roots],
+  imports: [...roots, MikroOrmModule.forMiddleware()],
   providers: [ormsProvider, ormFactoryProvider, MigrationService],
   exports: [ormsProvider, ormFactoryProvider, MigrationService],
 })

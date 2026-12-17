@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Role } from '@/common/constants';
 import { cleanEmail } from '@/common/utils';
 import { DB_CONTEXTS } from '@/infra/repositories/common/repository';
 import {
@@ -8,10 +9,31 @@ import {
 import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
 import { User } from '../entities/user.entity';
 
+export interface UserSummary {
+  total: number;
+  active: number;
+  admins: number;
+}
+
 @Injectable()
 export class UserRepository extends RawRepository<User> {
   constructor(@InjectPgPool(DB_CONTEXTS.MAIN) pool: PgPool) {
-    super(pool, User);
+    super(pool, User, { accentInsensitive: ['firstName', 'lastName'] });
+  }
+
+  summary(): Promise<UserSummary> {
+    return this.queryOneOrThrow<UserSummary>(
+      `SELECT COUNT(*) AS total,
+              COUNT(*) FILTER (WHERE "is_active") AS active,
+              COUNT(*) FILTER (WHERE "role" = $1) AS admins
+       FROM ${this.tableSql} WHERE "deleted_at" IS NULL`,
+      [Role.ADMIN],
+      (row) => ({
+        total: Number(row.total),
+        active: Number(row.active),
+        admins: Number(row.admins),
+      }),
+    );
   }
 
   protected toWriteData(

@@ -94,14 +94,14 @@ export type RowMapper<T, R = Record<string, unknown>> = PgRowMapper<T, R>;
 export interface PgTableConfig<E extends BaseRecord = BaseRecord> {
   table: string;
   context?: DbContext;
-  columns: Partial<Record<keyof E & string, string | PgColumnDef>> &
-    Record<string, string | PgColumnDef>;
+  columns: Record<string, string | PgColumnDef>;
   idField?: keyof E & string;
   idColumn?: string;
   softDelete?: boolean;
   softDeleteColumn?: string;
   autoGenerateId?: boolean;
   timestamps?: boolean | PgTimestampConfig;
+  accentInsensitive?: readonly (keyof E & string)[];
   mapper?: PgRowMapper<E>;
 }
 

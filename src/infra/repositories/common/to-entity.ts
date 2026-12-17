@@ -89,30 +89,6 @@ export function isEntityClass<T extends object = Record<string, unknown>>(
   return Boolean(protoDesc && protoDesc.writable === false);
 }
 
-function fieldCoercer(
-  proto: object,
-  field: string,
-  prop: EntityPropMeta,
-): ScalarCoercer | undefined {
-  const rawType = typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
-  if (rawType === 'json' || rawType === 'jsonb') return undefined;
-  const designType: unknown = Reflect.getMetadata('design:type', proto, field);
-  switch (classifyProperty(designType, prop)) {
-    case 'boolean':
-      return parseBool;
-    case 'number':
-      return parseNum;
-    case 'date':
-      return parseDate;
-    case 'string':
-    case 'enum':
-    case 'fk':
-      return parseString;
-    default:
-      return undefined;
-  }
-}
-
 function compileEntityPlan(
   EntityClass: Type<unknown>,
   prefix: string,
@@ -139,11 +115,37 @@ function compileEntityPlan(
       field === 'deletedAt' && meta?.softDeleteColumn
         ? meta.softDeleteColumn
         : (prop.column ?? camelToSnake(field));
+    const rawType =
+      typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
+    let coercer: ScalarCoercer | undefined;
+    if (rawType !== 'json' && rawType !== 'jsonb') {
+      const designType: unknown = Reflect.getMetadata(
+        'design:type',
+        proto,
+        field,
+      );
+      switch (classifyProperty(designType, prop)) {
+        case 'boolean':
+          coercer = parseBool;
+          break;
+        case 'number':
+          coercer = parseNum;
+          break;
+        case 'date':
+          coercer = parseDate;
+          break;
+        case 'string':
+        case 'enum':
+        case 'fk':
+          coercer = parseString;
+          break;
+      }
+    }
     fields.push({
       field,
       colKey: prefix ? `${prefix}${baseCol}` : baseCol,
       aliasKey: prefix ? `${prefix}${field}` : field,
-      coercer: fieldCoercer(proto, field, prop),
+      coercer,
     });
     if (prop.hidden) hiddenFields.add(field);
   }
