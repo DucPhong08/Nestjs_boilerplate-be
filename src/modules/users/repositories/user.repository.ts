@@ -1,11 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Role } from '@/common/constants';
 import { cleanEmail } from '@/common/utils';
-import { DB_CONTEXTS } from '@/infra/repositories/common/repository';
-import {
-  InjectPgPool,
-  type PgPool,
-} from '@/infra/repositories/postgres/postgres.module';
+import { DB_CONTEXTS } from '@/config/database';
+import { InjectPgPool, type PgPool } from '@/infra/repositories/postgres/pool';
 import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
 import { User } from '../entities/user.entity';
 
@@ -28,19 +25,19 @@ export class UserRepository extends RawRepository<User> {
               COUNT(*) FILTER (WHERE "role" = $1) AS admins
        FROM ${this.tableSql} WHERE "deleted_at" IS NULL`,
       [Role.ADMIN],
-      (row) => ({
-        total: Number(row.total),
-        active: Number(row.active),
-        admins: Number(row.admins),
-      }),
+      {
+        map: (row) => ({
+          total: Number(row.total),
+          active: Number(row.active),
+          admins: Number(row.admins),
+        }),
+      },
     );
   }
 
   protected toWriteData(
     data: Record<string, unknown>,
-    mode: 'create' | 'update',
   ): Record<string, unknown> {
-    void mode;
     if (typeof data.email !== 'string') return data;
     return { ...data, email: cleanEmail(data.email) };
   }

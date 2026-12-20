@@ -106,6 +106,7 @@ export interface ImportContext<E extends BaseRecord> {
   tx?: TxHandle;
   existing: ReadonlyMap<string, E>;
   mode: ImportCommitMode;
+  service?: { readonly repo: BaseRepository<E> };
 }
 
 export interface ImportConfig<E extends BaseRecord, I extends object> {
@@ -424,9 +425,10 @@ export async function errorWorkbook<E extends BaseRecord, I extends object>(
 export async function commitImport<E extends BaseRecord, I extends object>(
   payload: ImportPayload,
   resource: ExchangeConfig<E, I>,
-  repo: BaseRepository<E>,
+  service: { readonly repo: BaseRepository<E> },
   user: AuthUser,
 ): Promise<ImportCommitResult> {
+  const { repo } = service;
   const { keyCols, onConflict, mode, existing, result } = await evaluateImport(
     payload,
     resource,
@@ -479,7 +481,7 @@ export async function commitImport<E extends BaseRecord, I extends object>(
     ]),
   );
 
-  const preSaveCtx: ImportContext<E> = { user, existing, mode };
+  const preSaveCtx: ImportContext<E> = { user, existing, mode, service };
   const prepared: object[] =
     allDtos.length && importCfg?.beforeSave
       ? await importCfg.beforeSave(allDtos, preSaveCtx)

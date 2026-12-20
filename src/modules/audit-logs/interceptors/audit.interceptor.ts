@@ -8,11 +8,8 @@ import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import type { Observable } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
-import {
-  AUDIT_LOG_KEY,
-  AUDIT_LOG_METADATA,
-  type AuditLogProps,
-} from '@/common/constants';
+import { AUDIT_LOG_KEY, AUDIT_LOG_METADATA } from '@/common/constants';
+import type { AuditLogProps } from '@/common/decorators';
 import { getRequestId, redactSensitive } from '@/common/utils';
 import type { LogActionData } from '../dto/audit-log.dto';
 import { AuditLogQueueService } from '../services/audit-log-queue.service';
@@ -21,7 +18,7 @@ type AuditedRequest = Request & {
   [AUDIT_LOG_METADATA]?: Partial<LogActionData>;
 };
 
-export function toAuditError(err: unknown): unknown {
+function toAuditError(err: unknown): unknown {
   if (!(err instanceof Error)) return redactSensitive(err);
   const ext = err as Error & {
     code?: unknown;
@@ -36,6 +33,61 @@ export function toAuditError(err: unknown): unknown {
     ...(ext.details !== undefined && { details: redactSensitive(ext.details) }),
     ...(err.stack && { stack: err.stack }),
   };
+}
+
+function toAuditLog(
+  req: AuditedRequest,
+  props: AuditLogProps,
+  controllerName: string,
+  requestId?: string,
+): LogActionData {
+  const body = req.body as Record<string, unknown> | undefined;
+  const paramId =
+    typeof req.params?.id === 'string' ? req.params.id : undefined;
+  const bodyId = typeof body?.id === 'string' ? body.id : undefined;
+
+  return {
+    sourceId: props.sourceId,
+    uCode: props.uCode,
+    uName: props.uName,
+    description: props.description,
+    metadata: {
+      ...(requestId && { requestId }),
+      ...props.metadata,
+    },
+    action:
+      props.action ||
+      `${req.method} ${req.baseUrl || ''}${req.path || req.url || ''}`.toLowerCase(),
+    entityType: controllerName.replace(/Controller$/, '').toLowerCase(),
+    entityId: paramId || bodyId || props.sourceId || 'unknown',
+    uId: props.uId || req.user?.id || 'unknown',
+    uEmail: props.uEmail || req.user?.email,
+    requestType: 'http',
+    ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+    userAgent: req.headers?.['user-agent'] || '',
+    endpoint: req.originalUrl || req.url,
+    method: req.method,
+    data: redactSensitive(req.body),
+    query: redactSensitive(req.query),
+    param: req.params,
+  };
+}
+
+function splitInlineMeta(
+  data: unknown,
+  req: AuditedRequest,
+): { cleanData: unknown; inlineMeta?: Partial<LogActionData> } {
+  const hasInlineMeta = Boolean(
+    data && typeof data === 'object' && AUDIT_LOG_METADATA in data,
+  );
+  if (!hasInlineMeta) {
+    return { cleanData: data, inlineMeta: req[AUDIT_LOG_METADATA] };
+  }
+  const { [AUDIT_LOG_METADATA]: inlineMeta, ...cleanData } = data as Record<
+    string | symbol,
+    unknown
+  > & { [AUDIT_LOG_METADATA]?: Partial<LogActionData> };
+  return { cleanData, inlineMeta };
 }
 
 @Injectable()
@@ -53,45 +105,12 @@ export class AuditInterceptor implements NestInterceptor {
       AUDIT_LOG_KEY,
       [context.getHandler(), context.getClass()],
     );
-    if (!props) return next.handle();
+    if (!props || context.getType<string>() !== 'http') {
+      return next.handle();
+    }
 
-    if (context.getType<string>() !== 'http') return next.handle();
-
-    const requestId = getRequestId();
     const req = context.switchToHttp().getRequest<AuditedRequest>();
-    const body = req.body as Record<string, unknown> | undefined;
-    const paramId =
-      typeof req.params?.id === 'string' ? req.params.id : undefined;
-    const bodyId = typeof body?.id === 'string' ? body.id : undefined;
-
-    const log: LogActionData = {
-      sourceId: props.sourceId,
-      uCode: props.uCode,
-      uName: props.uName,
-      description: props.description,
-      metadata: {
-        ...(requestId && { requestId }),
-        ...props.metadata,
-      },
-      action:
-        props.action ||
-        `${req.method} ${req.baseUrl || ''}${req.path || req.url || ''}`.toLowerCase(),
-      entityType: context
-        .getClass()
-        .name.replace(/Controller$/, '')
-        .toLowerCase(),
-      entityId: paramId || bodyId || props.sourceId || 'unknown',
-      uId: props.uId || req.user?.id || 'unknown',
-      uEmail: props.uEmail || req.user?.email,
-      requestType: 'http',
-      ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
-      userAgent: req.headers?.['user-agent'] || '',
-      endpoint: req.originalUrl || req.url,
-      method: req.method,
-      data: redactSensitive(req.body),
-      query: redactSensitive(req.query),
-      param: req.params,
-    };
+    const log = toAuditLog(req, props, context.getClass().name, getRequestId());
 
     if (props.logResponse === false) {
       this.auditQueue.dispatch(log);
@@ -100,29 +119,12 @@ export class AuditInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       map((data: unknown) => {
-        const hasInlineMeta = Boolean(
-          data && typeof data === 'object' && AUDIT_LOG_METADATA in data,
-        );
-        const inlineMeta = hasInlineMeta
-          ? (data as Record<string, Partial<LogActionData>>)[AUDIT_LOG_METADATA]
-          : req[AUDIT_LOG_METADATA];
-
+        const { cleanData, inlineMeta } = splitInlineMeta(data, req);
         if (inlineMeta) {
           Object.assign(log, inlineMeta, {
             metadata: { ...log.metadata, ...inlineMeta.metadata },
           });
         }
-
-        let cleanData: unknown = data;
-        if (hasInlineMeta) {
-          const { [AUDIT_LOG_METADATA]: _ignored, ...clean } = data as Record<
-            string | symbol,
-            unknown
-          >;
-          void _ignored;
-          cleanData = clean;
-        }
-
         if (props.logResponse) {
           log.response = redactSensitive(cleanData);
         }

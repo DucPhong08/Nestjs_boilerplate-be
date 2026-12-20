@@ -2,7 +2,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import ms, { type StringValue } from 'ms';
 import { AppError } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import type { AuthConfig } from '@/config/configuration';
@@ -15,6 +14,23 @@ import type {
   SessionWithUser,
 } from '../repositories/session.repository';
 
+type SessionIssue =
+  | 'error-invalid-refresh-token'
+  | 'error-token-expired'
+  | 'error-user-disabled';
+
+function sessionIssue(
+  session: SessionWithUser | null,
+  now = new Date(),
+): SessionIssue | null {
+  if (!session || session.isRevoked) return 'error-invalid-refresh-token';
+  if (session.expiresAt <= now) return 'error-token-expired';
+  if (!session.user?.isActive || session.user.deletedAt) {
+    return 'error-user-disabled';
+  }
+  return null;
+}
+
 @Injectable()
 export class SessionService {
   private readonly accessTtlSec: number;
@@ -25,26 +41,9 @@ export class SessionService {
     private readonly jwtService: JwtService,
     configService: ConfigService,
   ) {
-    const auth = configService.get<AuthConfig>('auth');
-    const toMs = (raw: string, label: string): number => {
-      const value = ms(raw as StringValue);
-      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-        throw new Error(`Cấu hình ${label} không hợp lệ: "${raw}"`);
-      }
-      return value;
-    };
-    this.accessTtlSec = Math.floor(
-      toMs(auth?.jwtExpiresIn ?? '15m', 'auth.jwtExpiresIn') / 1000,
-    );
-    if (this.accessTtlSec <= 0) {
-      throw new Error(
-        `Cấu hình auth.jwtExpiresIn phải >= 1s: "${auth?.jwtExpiresIn}"`,
-      );
-    }
-    this.refreshTtlMs = toMs(
-      auth?.jwtRefreshExpiresIn ?? '7d',
-      'auth.jwtRefreshExpiresIn',
-    );
+    const auth = configService.getOrThrow<AuthConfig>('auth');
+    this.accessTtlSec = auth.accessTtlSec;
+    this.refreshTtlMs = auth.refreshTtlMs;
   }
 
   private hashToken(raw: string): string {
@@ -61,15 +60,25 @@ export class SessionService {
     return this.jwtService.sign(payload);
   }
 
+  private tokens(
+    userId: string,
+    sessionId: string,
+    rawRefresh: string,
+  ): TokenPair {
+    return {
+      accessToken: this.signAccess(userId, sessionId),
+      refreshToken: rawRefresh,
+      expiresIn: this.accessTtlSec,
+      tokenType: 'Bearer',
+    };
+  }
+
   verifyAccess(token: string): JwtPayload {
-    let payload: JwtPayload | undefined;
     try {
-      payload = this.jwtService.verify<JwtPayload>(token);
+      return this.jwtService.verify<JwtPayload>(token);
     } catch {
       throw AppError.unauthorized('error-invalid-token');
     }
-    if (!payload) throw AppError.unauthorized('error-invalid-token');
-    return payload;
   }
 
   async create(
@@ -88,26 +97,13 @@ export class SessionService {
 
     return {
       session,
-      tokens: {
-        accessToken: this.signAccess(user.id, session.id),
-        refreshToken: rawToken,
-        expiresIn: this.accessTtlSec,
-        tokenType: 'Bearer',
-      },
+      tokens: this.tokens(user.id, session.id, rawToken),
     };
   }
 
   async validate(sessionId: string): Promise<SessionWithUser | null> {
     const session = await this.repo.getWithUser(sessionId);
-    if (
-      !session ||
-      session.isRevoked ||
-      session.expiresAt <= new Date() ||
-      !session.user?.isActive ||
-      session.user.deletedAt
-    ) {
-      return null;
-    }
+    if (!session || sessionIssue(session)) return null;
     return session;
   }
 
@@ -145,14 +141,9 @@ export class SessionService {
     const tokenHash = this.hashToken(token);
     const session = await this.repo.getByHash(tokenHash);
 
-    if (!session || session.isRevoked) {
-      throw AppError.unauthorized('error-invalid-refresh-token');
-    }
-    if (session.expiresAt <= new Date()) {
-      throw AppError.unauthorized('error-token-expired');
-    }
-    if (!session.user?.isActive || session.user.deletedAt) {
-      throw AppError.unauthorized('error-user-disabled');
+    const issue = sessionIssue(session);
+    if (issue || !session) {
+      throw AppError.unauthorized(issue ?? 'error-invalid-refresh-token');
     }
 
     const nextRefresh = this.generateRefresh();
@@ -170,12 +161,7 @@ export class SessionService {
       throw AppError.unauthorized('error-invalid-refresh-token');
     }
 
-    return {
-      accessToken: this.signAccess(session.user.id, session.id),
-      refreshToken: nextRefresh.rawToken,
-      expiresIn: this.accessTtlSec,
-      tokenType: 'Bearer',
-    };
+    return this.tokens(session.user.id, session.id, nextRefresh.rawToken);
   }
 
   async revoke(sessionId: string): Promise<boolean> {

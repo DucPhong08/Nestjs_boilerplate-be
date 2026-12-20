@@ -8,14 +8,11 @@ if (typeof process.loadEnvFile === 'function' && fs.existsSync(envPath)) {
 
 const { MikroORM } = require('@mikro-orm/core');
 const bcrypt = require('bcrypt');
-const {
-  DB_CONTEXTS,
-} = require('../../dist/infra/repositories/common/repository');
+const { DB_CONTEXTS } = require('../../dist/config/database');
 const {
   databaseOptions,
 } = require('../../dist/infra/repositories/mikro-orm/orm.module');
-const { Role } = require('../../dist/common/constants');
-const { AuthProvider } = require('../../dist/modules/auth/auth.types');
+const { AuthProvider, Role } = require('../../dist/common/constants');
 const { User } = require('../../dist/modules/users/entities/user.entity');
 
 async function seedAuthData(em) {

@@ -1,8 +1,5 @@
-import {
-  isOrmEnabled,
-  getRepoDriver,
-  type RepoDriver,
-} from '@/infra/repositories/common/repository';
+import ms, { type StringValue } from 'ms';
+import { getRepoDriver, isOrmEnabled, type RepoDriver } from './database';
 import {
   type AppMode,
   bool,
@@ -14,9 +11,9 @@ import {
   str,
 } from './env';
 
-export const DEFAULT_JWT_ISSUER = 'hoc-tap-auth';
-export const DEFAULT_JWT_AUDIENCE = 'hoc-tap-client';
-export const DEFAULT_BCRYPT_ROUNDS = 10;
+const DEFAULT_JWT_ISSUER = 'hoc-tap-auth';
+const DEFAULT_JWT_AUDIENCE = 'hoc-tap-client';
+const DEFAULT_BCRYPT_ROUNDS = 10;
 
 export interface AppConfig {
   mode: AppMode;
@@ -30,6 +27,8 @@ export interface AuthConfig {
   jwtSecret: string;
   jwtExpiresIn: string;
   jwtRefreshExpiresIn: string;
+  accessTtlSec: number;
+  refreshTtlMs: number;
   jwtIssuer: string;
   jwtAudience: string;
   bcryptRounds: number;
@@ -71,6 +70,14 @@ export interface AppConfiguration {
   oauth: OAuthConfig;
 }
 
+function toMs(raw: string, label: string): number {
+  const value = ms(raw as StringValue);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`Cấu hình ${label} không hợp lệ: "${raw}"`);
+  }
+  return value;
+}
+
 const oauthProvider = (prefix: string): OAuthClientConfig => ({
   clientId: str(`${prefix}_CLIENT_ID`) ?? '',
   clientSecret: str(`${prefix}_CLIENT_SECRET`) ?? '',
@@ -90,6 +97,16 @@ export const corsOrigins = (): boolean | string[] => {
 
 export default (): AppConfiguration => {
   const repoDriver = getRepoDriver();
+  const jwtExpiresIn = str('JWT_EXPIRES_IN') ?? '15m';
+  const jwtRefreshExpiresIn = str('JWT_REFRESH_EXPIRES_IN') ?? '7d';
+  const accessTtlSec = Math.floor(
+    toMs(jwtExpiresIn, 'auth.jwtExpiresIn') / 1000,
+  );
+  if (accessTtlSec <= 0) {
+    throw new Error(`Cấu hình auth.jwtExpiresIn phải >= 1s: "${jwtExpiresIn}"`);
+  }
+  const refreshTtlMs = toMs(jwtRefreshExpiresIn, 'auth.jwtRefreshExpiresIn');
+
   return {
     app: {
       mode: mode(),
@@ -104,8 +121,10 @@ export default (): AppConfiguration => {
     },
     auth: {
       jwtSecret: secret('JWT_SECRET', 'dev-access-secret'),
-      jwtExpiresIn: str('JWT_EXPIRES_IN') ?? '15m',
-      jwtRefreshExpiresIn: str('JWT_REFRESH_EXPIRES_IN') ?? '7d',
+      jwtExpiresIn,
+      jwtRefreshExpiresIn,
+      accessTtlSec,
+      refreshTtlMs,
       jwtIssuer: str('JWT_ISSUER') ?? DEFAULT_JWT_ISSUER,
       jwtAudience: str('JWT_AUDIENCE') ?? DEFAULT_JWT_AUDIENCE,
       bcryptRounds: num('BCRYPT_ROUNDS') ?? DEFAULT_BCRYPT_ROUNDS,

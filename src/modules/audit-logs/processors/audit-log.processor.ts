@@ -3,11 +3,7 @@ import { Logger } from '@nestjs/common';
 import type { Job } from 'bull';
 import { AuditLogJob, QueueName } from '@/common/constants';
 import { AuditLogService } from '../services/audit-log.service';
-import type { LogActionData } from '../dto/audit-log.dto';
-
-export type AuditLogJobPayload = {
-  log: LogActionData;
-};
+import type { AuditLogJobPayload } from '../dto/audit-log.dto';
 
 @Processor(QueueName.AUDIT_LOG)
 export class AuditLogProcessor {

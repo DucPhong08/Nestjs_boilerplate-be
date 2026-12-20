@@ -3,11 +3,8 @@ import type { Type } from '@nestjs/common';
 import { ApiHideProperty } from '@nestjs/swagger';
 import { Exclude } from 'class-transformer';
 import type { ColumnDef, ColumnType } from '@/infra/excel/workbook';
-import {
-  DB_CONTEXTS,
-  setEntityMeta,
-  type DbContext,
-} from '@/infra/repositories/common/repository';
+import { DB_CONTEXTS, type DbContext } from '@/config/database';
+import { setEntityMeta } from '@/infra/repositories/common/repository';
 
 export interface EntityMetaOptions {
   table: string;

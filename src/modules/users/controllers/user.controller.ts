@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Patch } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Role } from '@/common/constants';
-import { Authorize, ReqUser } from '@/common/decorators';
+import { Authenticated, Authorize, ReqUser } from '@/common/decorators';
 import { BaseController } from '@/infra/controllers/base.controller';
 import {
   CreateUserDto,
@@ -47,7 +47,7 @@ export class UserController extends BaseController({
   }
 
   @Patch('profile')
-  @Authorize(Role.USER, Role.ADMIN)
+  @Authenticated()
   updateProfile(
     @ReqUser('id') userId: string,
     @Body() dto: UpdateProfileDto,

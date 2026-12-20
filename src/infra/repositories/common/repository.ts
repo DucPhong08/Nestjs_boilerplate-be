@@ -2,22 +2,14 @@ import { Inject, type Provider, type Type } from '@nestjs/common';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
-import { bool, ensureEnvLoaded, str } from '@/config/env';
-
-export const DB_CONTEXTS = {
-  MAIN: 'main',
-  LOGS: 'logs',
-} as const;
-
-export type DbContext = (typeof DB_CONTEXTS)[keyof typeof DB_CONTEXTS];
-export const DB_CONTEXT_NAMES: DbContext[] = Object.values(DB_CONTEXTS);
-
-export const REPO_DRIVERS = {
-  RAW: 'raw',
-  ORM: 'orm',
-} as const;
-
-export type RepoDriver = (typeof REPO_DRIVERS)[keyof typeof REPO_DRIVERS];
+import { posInt, readProp } from '@/common/utils';
+import {
+  DB_CONTEXTS,
+  REPO_DRIVERS,
+  isMongoContext,
+  type DbContext,
+  type RepoDriver,
+} from '@/config/database';
 
 export const RAW_REPO_FACTORY = 'RAW_REPO_FACTORY';
 export const ORM_REPO_FACTORY = 'ORM_REPO_FACTORY';
@@ -65,16 +57,9 @@ export const IMPORT_CHUNK_SIZE = 500;
 export const EXPORT_STREAM_BATCH_SIZE = 1000;
 export const MAX_IMPORT_ROWS = 5000;
 
-export const SORT_ORDERS = ['asc', 'desc'] as const;
-export type SortOrder = (typeof SORT_ORDERS)[number];
+export type SortOrder = 'asc' | 'desc';
 
-export const READ_METHODS = [
-  'getById',
-  'getOne',
-  'getMany',
-  'getPage',
-] as const;
-export type ReadMethod = (typeof READ_METHODS)[number];
+export type ReadMethod = 'getById' | 'getOne' | 'getMany' | 'getPage';
 
 export type TxHandle = unknown;
 
@@ -365,10 +350,30 @@ export abstract class AbstractRepository<
 
   abstract restore(id: string, opts?: ActionContext<E>): Promise<E>;
 
-  abstract streamKeyset(
-    where?: WhereFilter<E>,
+  protected abstract fetchAfter(
+    where: WhereFilter<E>,
+    opts: Omit<QueryOptions<E>, 'sort' | 'limit'>,
+    cursor: unknown,
+    batchSize: number,
+  ): Promise<E[]>;
+
+  async *streamKeyset(
+    where: WhereFilter<E> = {},
     opts?: Omit<QueryOptions<E>, 'sort' | 'limit'> & { batchSize?: number },
-  ): AsyncGenerator<E[], void, unknown>;
+  ): AsyncGenerator<E[], void, unknown> {
+    const batchSize = posInt(opts?.batchSize, EXPORT_STREAM_BATCH_SIZE);
+    let cursor: unknown;
+
+    while (true) {
+      const batch = await this.fetchAfter(where, opts ?? {}, cursor, batchSize);
+      if (!batch.length) break;
+      yield batch;
+      const last = batch.at(-1);
+      if (!last || batch.length < batchSize) break;
+      cursor = readProp(last, this.idField);
+      if (cursor === undefined || cursor === null) break;
+    }
+  }
 }
 
 const entityRegistry = new Map<Type<unknown>, DbContext>();
@@ -390,22 +395,6 @@ export function entitiesOf(
   return out;
 }
 
-export function isMongoContext(context: string = DB_CONTEXTS.MAIN): boolean {
-  ensureEnvLoaded();
-  const prefix = `DB_${context.toUpperCase()}_`;
-  const driver = str(`${prefix}DRIVER`)?.toLowerCase();
-  const uri = str(`${prefix}URI`)?.trim().toLowerCase();
-  return (
-    driver === 'mongo' ||
-    driver === 'mongodb' ||
-    Boolean(uri?.startsWith('mongodb'))
-  );
-}
-
-export function hasMongoContext(): boolean {
-  return DB_CONTEXT_NAMES.some(isMongoContext);
-}
-
 const VALID_DRIVERS = new Set<string>(Object.values(REPO_DRIVERS));
 
 const FACTORY_BY_DRIVER: Record<RepoDriver, string> = {
@@ -416,11 +405,9 @@ const FACTORY_BY_DRIVER: Record<RepoDriver, string> = {
 export const repoToken = (entity: Type<unknown> | string): string =>
   `${typeof entity === 'string' ? entity : entity.name}BaseRepository`;
 
-export const InjectRepo = (
+export const InjectRepository = (
   entity: Type<unknown> | string,
 ): ParameterDecorator => Inject(repoToken(entity));
-
-export const InjectRepository = InjectRepo;
 
 export interface RepoProviderOpts<E extends BaseRecord> {
   driver?: RepoDriver;
@@ -502,28 +489,4 @@ export function RepositoryProvider<
       ],
     },
   ];
-}
-
-export function getRepoDriver(override?: RepoDriver): RepoDriver {
-  ensureEnvLoaded();
-  const rawEnv = str('DB_REPO_DRIVER')?.toLowerCase();
-  if (rawEnv !== undefined && !VALID_DRIVERS.has(rawEnv)) {
-    throw new Error(
-      `Biến môi trường DB_REPO_DRIVER không hợp lệ: "${rawEnv}". Chỉ chấp nhận "raw" hoặc "orm".`,
-    );
-  }
-  if (override !== undefined && !VALID_DRIVERS.has(override)) {
-    throw new Error(
-      `RepoDriver không hợp lệ: "${String(override)}". Chỉ chấp nhận "raw" hoặc "orm".`,
-    );
-  }
-  return override ?? (rawEnv as RepoDriver | undefined) ?? REPO_DRIVERS.RAW;
-}
-
-export function isOrmEnabled(): boolean {
-  return bool('DB_ORM_ENABLED') ?? getRepoDriver() === REPO_DRIVERS.ORM;
-}
-
-export function isRawEnabled(): boolean {
-  return bool('DB_RAW_ENABLED') ?? getRepoDriver() === REPO_DRIVERS.RAW;
 }

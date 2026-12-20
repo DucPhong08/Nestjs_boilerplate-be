@@ -8,7 +8,7 @@ if (typeof process.loadEnvFile === 'function' && fs.existsSync(envPath)) {
 
 const { defineConfig } = require('@mikro-orm/core');
 const { MongoDriver } = require('@mikro-orm/mongodb');
-const { DB_CONTEXTS } = require('../dist/infra/repositories/common/repository');
+const { DB_CONTEXTS } = require('../dist/config/database');
 const {
   databaseOptions,
 } = require('../dist/infra/repositories/mikro-orm/orm.module');

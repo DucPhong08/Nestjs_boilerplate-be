@@ -1,17 +1,18 @@
 import { Injectable } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { AuthProvider } from '@/common/constants';
 import { AppError } from '@/common/errors/app.error';
 import { cleanEmail } from '@/common/utils';
 import { AuditLogQueueService } from '@/modules/audit-logs/services/audit-log-queue.service';
 import type { User } from '@/modules/users/entities/user.entity';
 import { UserService } from '@/modules/users/services/user.service';
-import {
-  AuthProvider,
-  type AuthResult,
-  type OAuthProfile,
-  type RequestMeta,
-  type TokenPair,
-  type UserProfile,
+import { AuthAuditAction } from '../auth.config';
+import type {
+  AuthResult,
+  OAuthProfile,
+  RequestMeta,
+  TokenPair,
+  UserProfile,
 } from '../auth.types';
 import type { LoginDto, RegisterDto } from '../dto/auth.dto';
 import { SessionService } from './session.service';
@@ -42,15 +43,10 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto, meta?: RequestMeta): Promise<AuthResult> {
-    const user = await this.userService.create({
-      email: dto.email,
-      password: dto.password,
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-    });
+    const user = await this.userService.create(dto);
     return this.openSession(
       user,
-      'USER_REGISTERED',
+      AuthAuditAction.USER_REGISTERED,
       'Đăng ký tài khoản mới thành công',
       meta,
     );
@@ -62,16 +58,7 @@ export class AuthService {
 
     if (!user?.password || user.provider !== AuthProvider.LOCAL) {
       await bcrypt.compare(dto.password, DUMMY_BCRYPT_HASH).catch(() => false);
-      this.auditQueue.dispatch({
-        action: 'LOGIN_FAILED',
-        entityType: 'User',
-        entityId: 'unknown',
-        uId: 'unknown',
-        uEmail: email,
-        ...meta,
-        description: 'Đăng nhập thất bại: thông tin xác thực không đúng',
-      });
-      throw AppError.unauthorized('error-invalid-credentials');
+      this.failLogin(email, null, meta);
     }
 
     assertNotLocked(user);
@@ -83,16 +70,7 @@ export class AuthService {
     if (!matched) {
       const lockAt = new Date(Date.now() + LOCK_DURATION_MS);
       await this.userService.failLogin(user.id, MAX_LOGIN_ATTEMPTS, lockAt);
-      this.auditQueue.dispatch({
-        action: 'LOGIN_FAILED',
-        entityType: 'User',
-        entityId: user.id,
-        uId: user.id,
-        uEmail: email,
-        ...meta,
-        description: 'Đăng nhập thất bại: thông tin xác thực không đúng',
-      });
-      throw AppError.unauthorized('error-invalid-credentials');
+      this.failLogin(email, user, meta);
     }
 
     if (!user.isActive) {
@@ -105,7 +83,7 @@ export class AuthService {
 
     return this.openSession(
       user,
-      'LOGIN_SUCCESS',
+      AuthAuditAction.LOGIN_SUCCESS,
       'Đăng nhập thành công',
       meta,
     );
@@ -121,13 +99,13 @@ export class AuthService {
     meta?: RequestMeta,
   ): Promise<{ success: boolean }> {
     await this.sessionService.revoke(sessionId);
-    this.auditQueue.dispatch({
-      action: 'LOGOUT',
+    this.audit({
+      action: AuthAuditAction.LOGOUT,
+      userId,
       entityType: 'Session',
       entityId: sessionId,
-      uId: userId,
-      ...meta,
       description: 'Đăng xuất và hủy phiên làm việc',
+      meta,
     });
     return { success: true };
   }
@@ -141,13 +119,11 @@ export class AuthService {
       userId,
       exceptSessionId,
     );
-    this.auditQueue.dispatch({
-      action: 'ALL_SESSIONS_REVOKED',
-      entityType: 'User',
-      entityId: userId,
-      uId: userId,
-      ...meta,
+    this.audit({
+      action: AuthAuditAction.ALL_SESSIONS_REVOKED,
+      userId,
       description: `Đã hủy toàn bộ phiên làm việc (số lượng: ${revokedCount})`,
+      meta,
     });
     return { success: true, revokedCount };
   }
@@ -186,27 +162,60 @@ export class AuthService {
 
     return this.openSession(
       user,
-      'OAUTH_LOGIN_SUCCESS',
+      AuthAuditAction.OAUTH_LOGIN_SUCCESS,
       `Đăng nhập OAuth (${profile.provider}) thành công`,
       meta,
     );
   }
 
+  private audit(input: {
+    action: AuthAuditAction;
+    userId: string;
+    email?: string;
+    entityType?: string;
+    entityId?: string;
+    description: string;
+    meta?: RequestMeta;
+  }): void {
+    this.auditQueue.dispatch({
+      action: input.action,
+      entityType: input.entityType ?? 'User',
+      entityId: input.entityId ?? input.userId,
+      uId: input.userId,
+      ...(input.email !== undefined && { uEmail: input.email }),
+      ...input.meta,
+      description: input.description,
+    });
+  }
+
+  private failLogin(
+    email: string,
+    user: User | null,
+    meta?: RequestMeta,
+  ): never {
+    this.audit({
+      action: AuthAuditAction.LOGIN_FAILED,
+      userId: user?.id ?? 'unknown',
+      email,
+      description: 'Đăng nhập thất bại: thông tin xác thực không đúng',
+      meta,
+    });
+    throw AppError.unauthorized('error-invalid-credentials');
+  }
+
   private async openSession(
     user: User,
-    action: string,
+    action: AuthAuditAction,
     description: string,
     meta?: RequestMeta,
   ): Promise<AuthResult> {
     const { tokens } = await this.sessionService.create(user, meta);
-    this.auditQueue.dispatch({
+    this.audit({
       action,
-      entityType: 'User',
-      entityId: user.id,
-      uId: user.id,
-      uEmail: user.email,
-      ...meta,
+      userId: user.id,
+      email: user.email,
       description,
+      meta,
     });
     return { ...tokens, user: this.toProfile(user) };
   }

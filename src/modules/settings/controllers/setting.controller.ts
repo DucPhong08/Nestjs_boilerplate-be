@@ -1,81 +1,48 @@
 import {
+  Body,
   Controller,
-  createParamDecorator,
-  type ExecutionContext,
   Get,
   Injectable,
   Param,
   ParseEnumPipe,
   type PipeTransform,
   Put,
-  type Type,
 } from '@nestjs/common';
 import { ApiBody, ApiParam, ApiTags } from '@nestjs/swagger';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
-import type { Request } from 'express';
 import { AuditAction, Role } from '@/common/constants';
 import { Auditable, Authorize } from '@/common/decorators';
 import { AppError } from '@/common/errors/app.error';
-import { flattenErrors, isPlainObject } from '@/common/utils';
+import { isPlainObject } from '@/common/utils';
 import {
   SETTING_SCHEMA,
   SettingKey,
   UpdateSettingDto,
+  validateSetting,
   type SettingValue,
 } from '../dto/setting.dto';
 import type { Setting } from '../entities/setting.entity';
 import { SettingService } from '../services/setting.service';
 
-export interface SettingRawPayload {
-  key: unknown;
-  body: unknown;
+@Injectable()
+class SettingKeyPipe implements PipeTransform<unknown, SettingKey> {
+  transform(value: unknown): SettingKey {
+    if (typeof value !== 'string' || !Object.hasOwn(SETTING_SCHEMA, value)) {
+      throw AppError.badRequest('error-setting-invalid');
+    }
+    return value as SettingKey;
+  }
 }
-
-export interface SettingInput<K extends SettingKey = SettingKey> {
-  key: K;
-  value: SettingValue<K>;
-}
-
-export const SettingPayload = createParamDecorator(
-  (_data: unknown, ctx: ExecutionContext): SettingRawPayload => {
-    const req = ctx.switchToHttp().getRequest<Request>();
-    return { key: req.params?.key, body: req.body };
-  },
-);
 
 @Injectable()
-export class SettingValuePipe implements PipeTransform<
-  SettingRawPayload,
-  Promise<SettingInput>
+class SettingBodyPipe implements PipeTransform<
+  unknown,
+  { value: Record<string, unknown> }
 > {
-  async transform(raw: SettingRawPayload): Promise<SettingInput> {
-    if (
-      typeof raw?.key !== 'string' ||
-      !Object.hasOwn(SETTING_SCHEMA, raw.key)
-    ) {
+  transform(raw: unknown): { value: Record<string, unknown> } {
+    if (!isPlainObject(raw) || !isPlainObject(raw.value)) {
       throw AppError.badRequest('error-setting-invalid');
     }
-    if (!isPlainObject(raw.body) || !isPlainObject(raw.body.value)) {
-      throw AppError.badRequest('error-setting-invalid');
-    }
-
-    const key = raw.key as SettingKey;
-    const ValueClass: Type<object> = SETTING_SCHEMA[key];
-    const instance = plainToInstance(ValueClass, raw.body.value);
-    const errors = await validate(instance, {
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      stopAtFirstError: true,
-    });
-    if (errors.length > 0) {
-      throw AppError.badRequest(
-        'error-setting-invalid',
-        flattenErrors(errors, { mapWhitelistCode: true }),
-      );
-    }
-
-    return { key, value: instance as SettingValue<SettingKey> };
+    return { value: raw.value };
   }
 }
 
@@ -100,11 +67,12 @@ export class SettingController {
     action: AuditAction.UPDATE,
     description: 'Cập nhật giá trị cấu hình',
   })
-  updateByKey(
-    @Param('key') key: SettingKey,
-    @SettingPayload(SettingValuePipe) payload: SettingInput,
+  async updateByKey(
+    @Param('key', SettingKeyPipe) key: SettingKey,
+    // Giữ metatype runtime là Object để APP_PIPE không chặn {} hay field lạ bằng VALIDATION_ERROR
+    @Body(SettingBodyPipe) body: { value: Record<string, unknown> },
   ): Promise<Setting> {
-    void key;
-    return this.settingService.set(payload.key, payload.value);
+    const value = await validateSetting(key, body.value);
+    return this.settingService.set(key, value);
   }
 }

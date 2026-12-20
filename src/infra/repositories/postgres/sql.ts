@@ -41,7 +41,7 @@ import type {
   PgColumnType,
   PgRowMapper,
   PgTableConfig,
-} from './postgres.module';
+} from './pool';
 
 const IDENT_PART_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -309,7 +309,7 @@ export function pgColumn<E extends BaseRecord>(
   return quoteIdent(column);
 }
 
-export function toColValue<E extends BaseRecord>(
+function toColValue<E extends BaseRecord>(
   field: string,
   value: unknown,
   table: NormalizedPgTable<E>,
@@ -394,29 +394,123 @@ function assertScalarVal(val: unknown, isJson: boolean): void {
   }
 }
 
-function compileEq<E extends BaseRecord>(
-  opts: {
-    key: string;
-    col: string;
-    val: unknown;
-    neg: boolean;
-    start: number;
-  },
-  table: NormalizedPgTable<E>,
-  params: unknown[],
-): string {
-  if (opts.val === null) {
-    return opts.neg ? `${opts.col} IS NOT NULL` : `${opts.col} IS NULL`;
-  }
-  const isJson = table.jsonFields.has(opts.key);
-  assertScalarVal(opts.val, isJson);
-  params.push(toColValue(opts.key, opts.val, table));
-  const ph = `$${opts.start + params.length - 1}`;
-  const sym = opts.neg ? '<>' : '=';
-  return isJson
-    ? `${opts.col}::jsonb ${sym} ${ph}::jsonb`
-    : `${opts.col} ${sym} ${ph}`;
+interface OpCtx<E extends BaseRecord> {
+  key: string;
+  col: string;
+  val: unknown;
+  start: number;
+  table: NormalizedPgTable<E>;
+  params: unknown[];
 }
+
+type OpCompiler = <E extends BaseRecord>(ctx: OpCtx<E>) => WhereFragment;
+
+function compileNull(col: string, neg: boolean): string {
+  return neg ? `${col} IS NOT NULL` : `${col} IS NULL`;
+}
+
+function compileJson(col: string, ph: string, sym: '=' | '<>'): string {
+  return `${col}::jsonb ${sym} ${ph}::jsonb`;
+}
+
+function compileEq<E extends BaseRecord>(
+  ctx: OpCtx<E> & { neg: boolean },
+): string {
+  const { key, col, val, neg, start, table, params } = ctx;
+  if (val === null) return compileNull(col, neg);
+  const isJson = table.jsonFields.has(key);
+  assertScalarVal(val, isJson);
+  params.push(toColValue(key, val, table));
+  const ph = `$${start + params.length - 1}`;
+  const sym = neg ? '<>' : '=';
+  return isJson ? compileJson(col, ph, sym) : `${col} ${sym} ${ph}`;
+}
+
+function compileScalar(sym: string): OpCompiler {
+  return ({ col, val, start, params }) => {
+    if (val === null) throw AppError.badRequest('VALIDATION_ERROR');
+    assertScalarVal(val, false);
+    params.push(val);
+    return { sql: `${col} ${sym} $${start + params.length - 1}` };
+  };
+}
+
+function compileIn<E extends BaseRecord>(
+  ctx: OpCtx<E>,
+  neg: boolean,
+): WhereFragment {
+  const { key, col, val, start, table, params } = ctx;
+  if (!Array.isArray(val)) throw AppError.badRequest('VALIDATION_ERROR');
+  if (!val.length) return { sql: neg ? '1 = 1' : '1 = 0' };
+  if (val.some((item) => item === undefined)) {
+    throw AppError.badRequest('VALIDATION_ERROR');
+  }
+  const isJson = table.jsonFields.has(key);
+  const hasNull = val.some((item) => item === null);
+  const items = val.filter((item) => item !== null);
+  if (!items.length) return { sql: compileNull(col, neg) };
+
+  const colExpr = isJson ? `${col}::jsonb` : col;
+  const list = items
+    .map((it) => {
+      assertScalarVal(it, isJson);
+      params.push(toColValue(key, it, table));
+      const p = `$${start + params.length - 1}`;
+      return isJson ? `${p}::jsonb` : p;
+    })
+    .join(', ');
+  const base = `${colExpr} ${neg ? 'NOT IN' : 'IN'} (${list})`;
+  if (!hasNull) return { sql: base };
+  if (!neg) {
+    return {
+      sql: `(${base} OR ${compileNull(col, false)})`,
+      compound: 'or',
+      parenthesized: true,
+    };
+  }
+  return {
+    sql: `(${base} AND ${compileNull(col, true)})`,
+    compound: 'and',
+    parenthesized: true,
+  };
+}
+
+function compileLike<E extends BaseRecord>(
+  ctx: OpCtx<E>,
+  insensitive: boolean,
+): WhereFragment {
+  const { key, col, val, start, table, params } = ctx;
+  if (
+    typeof val !== 'string' &&
+    typeof val !== 'number' &&
+    typeof val !== 'boolean'
+  ) {
+    throw AppError.badRequest('VALIDATION_ERROR');
+  }
+  if (insensitive && table.accentInsensitive.has(key)) {
+    const index = start + params.length;
+    params.push(VIETNAMESE_MARKS, 'dD', String(val));
+    const map = `$${index}, $${index + 1}`;
+    return {
+      sql: `translate(normalize(${col}, NFD), ${map}) ILIKE translate(normalize($${index + 2}, NFD), ${map}) ESCAPE '\\'`,
+    };
+  }
+  const kw = insensitive ? 'ILIKE' : 'LIKE';
+  params.push(String(val));
+  return { sql: `${col} ${kw} $${start + params.length - 1} ESCAPE '\\'` };
+}
+
+const OP_COMPILERS: Record<string, OpCompiler> = {
+  $eq: (ctx) => ({ sql: compileEq({ ...ctx, neg: false }) }),
+  $ne: (ctx) => ({ sql: compileEq({ ...ctx, neg: true }) }),
+  ...Object.fromEntries(
+    Object.entries(SCALAR_OPS).map(([op, sym]) => [op, compileScalar(sym)]),
+  ),
+  $in: (ctx) => compileIn(ctx, false),
+  $nin: (ctx) => compileIn(ctx, true),
+  $like: (ctx) => compileLike(ctx, false),
+  $ilike: (ctx) => compileLike(ctx, true),
+};
 
 function joinFragments(
   fragments: WhereFragment[],
@@ -438,22 +532,17 @@ function joinFragments(
   return { sql: joined, compound: 'and' };
 }
 
-function compileNode<E extends BaseRecord>(
-  node: unknown,
+type NodeStep =
+  | { kind: 'logic'; key: '$and' | '$or'; val: unknown }
+  | { kind: 'eq'; key: string; val: unknown }
+  | { kind: 'check'; key: string }
+  | { kind: 'op'; key: string; op: string; val: unknown };
+
+function toNodeSteps<E extends BaseRecord>(
+  node: Record<string, unknown>,
   table: NormalizedPgTable<E>,
-  params: unknown[],
-  start: number,
-): WhereFragment | undefined {
-  if (node === undefined) return undefined;
-  if (!isPlainObject(node)) throw AppError.badRequest('VALIDATION_ERROR');
-
-  type NodeStep =
-    | { kind: 'logic'; key: '$and' | '$or'; val: unknown }
-    | { kind: 'eq'; key: string; val: unknown }
-    | { kind: 'check'; key: string }
-    | { kind: 'op'; key: string; op: string; val: unknown };
-
-  const steps = Object.entries(node).flatMap<NodeStep>(([key, val]) => {
+): NodeStep[] {
+  return Object.entries(node).flatMap<NodeStep>(([key, val]) => {
     if (val === undefined) return [];
     if (key === '$and' || key === '$or') return [{ kind: 'logic', key, val }];
     const isDirectJson =
@@ -468,9 +557,19 @@ function compileNode<E extends BaseRecord>(
       ? ops.map(([op, opVal]) => ({ kind: 'op', key, op, val: opVal }))
       : [{ kind: 'check', key }];
   });
+}
+
+function compileNode<E extends BaseRecord>(
+  node: unknown,
+  table: NormalizedPgTable<E>,
+  params: unknown[],
+  start: number,
+): WhereFragment | undefined {
+  if (node === undefined) return undefined;
+  if (!isPlainObject(node)) throw AppError.badRequest('VALIDATION_ERROR');
 
   const parts: WhereFragment[] = [];
-  for (const step of steps) {
+  for (const step of toNodeSteps(node, table)) {
     if (step.kind === 'logic') {
       if (!Array.isArray(step.val)) {
         throw AppError.badRequest('VALIDATION_ERROR');
@@ -491,119 +590,33 @@ function compileNode<E extends BaseRecord>(
     if (step.kind === 'check') continue;
     if (step.kind === 'eq') {
       parts.push({
-        sql: compileEq(
-          { key: step.key, col, val: step.val, neg: false, start },
+        sql: compileEq({
+          key: step.key,
+          col,
+          val: step.val,
+          neg: false,
+          start,
           table,
           params,
-        ),
+        }),
       });
       continue;
     }
 
-    const { key, op, val: opVal } = step;
-    switch (op) {
-      case '$eq':
-      case '$ne':
-        parts.push({
-          sql: compileEq(
-            { key, col, val: opVal, neg: op === '$ne', start },
-            table,
-            params,
-          ),
-        });
-        break;
-
-      case '$gt':
-      case '$gte':
-      case '$lt':
-      case '$lte': {
-        if (opVal === null) throw AppError.badRequest('VALIDATION_ERROR');
-        assertScalarVal(opVal, false);
-        params.push(opVal);
-        parts.push({
-          sql: `${col} ${SCALAR_OPS[op]} $${start + params.length - 1}`,
-        });
-        break;
-      }
-
-      case '$in':
-      case '$nin': {
-        if (!Array.isArray(opVal)) {
-          throw AppError.badRequest('VALIDATION_ERROR');
-        }
-        if (!opVal.length) {
-          parts.push({ sql: op === '$in' ? '1 = 0' : '1 = 1' });
-          break;
-        }
-        if (opVal.some((item) => item === undefined)) {
-          throw AppError.badRequest('VALIDATION_ERROR');
-        }
-        const isJson = table.jsonFields.has(key);
-        const hasNull = opVal.some((item) => item === null);
-        const items = opVal.filter((item) => item !== null);
-        if (!items.length) {
-          parts.push({
-            sql: op === '$in' ? `${col} IS NULL` : `${col} IS NOT NULL`,
-          });
-          break;
-        }
-        const colExpr = isJson ? `${col}::jsonb` : col;
-        const list = items
-          .map((it) => {
-            assertScalarVal(it, isJson);
-            params.push(toColValue(key, it, table));
-            const p = `$${start + params.length - 1}`;
-            return isJson ? `${p}::jsonb` : p;
-          })
-          .join(', ');
-        const base = `${colExpr} ${op === '$in' ? 'IN' : 'NOT IN'} (${list})`;
-        if (!hasNull) {
-          parts.push({ sql: base });
-        } else if (op === '$in') {
-          parts.push({
-            sql: `(${base} OR ${col} IS NULL)`,
-            compound: 'or',
-            parenthesized: true,
-          });
-        } else {
-          parts.push({
-            sql: `(${base} AND ${col} IS NOT NULL)`,
-            compound: 'and',
-            parenthesized: true,
-          });
-        }
-        break;
-      }
-
-      case '$like':
-      case '$ilike': {
-        if (
-          typeof opVal !== 'string' &&
-          typeof opVal !== 'number' &&
-          typeof opVal !== 'boolean'
-        ) {
-          throw AppError.badRequest('VALIDATION_ERROR');
-        }
-        if (op === '$ilike' && table.accentInsensitive.has(key)) {
-          const index = start + params.length;
-          params.push(VIETNAMESE_MARKS, 'dD', String(opVal));
-          const map = `$${index}, $${index + 1}`;
-          parts.push({
-            sql: `translate(normalize(${col}, NFD), ${map}) ILIKE translate(normalize($${index + 2}, NFD), ${map}) ESCAPE '\\'`,
-          });
-          break;
-        }
-        const kw = op === '$like' ? 'LIKE' : 'ILIKE';
-        params.push(String(opVal));
-        parts.push({
-          sql: `${col} ${kw} $${start + params.length - 1} ESCAPE '\\'`,
-        });
-        break;
-      }
-
-      default:
-        throw AppError.badRequest('QUERY_OPERATOR_NOT_ALLOWED');
-    }
+    const compiler = Object.hasOwn(OP_COMPILERS, step.op)
+      ? OP_COMPILERS[step.op]
+      : undefined;
+    if (!compiler) throw AppError.badRequest('QUERY_OPERATOR_NOT_ALLOWED');
+    parts.push(
+      compiler({
+        key: step.key,
+        col,
+        val: step.val,
+        start,
+        table,
+        params,
+      }),
+    );
   }
   return joinFragments(parts, 'and');
 }
@@ -644,7 +657,7 @@ export function compileSelect<E extends BaseRecord>(
     .join(', ');
 }
 
-export function compileOrderBy<E extends BaseRecord>(
+function compileOrderBy<E extends BaseRecord>(
   sort: QueryOptions<E>['sort'] | undefined,
   table: NormalizedPgTable<E>,
 ): string {
@@ -764,7 +777,7 @@ export function compileInsert<E extends BaseRecord>(
   };
 }
 
-export function compileUpsert<E extends BaseRecord>(
+function compileUpsert<E extends BaseRecord>(
   rows: readonly Record<string, unknown>[],
   conflictFields: readonly (keyof E & string)[],
   table: NormalizedPgTable<E>,

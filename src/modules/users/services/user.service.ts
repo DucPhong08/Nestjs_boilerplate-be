@@ -3,9 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { Role } from '@/common/constants';
 import { AppError } from '@/common/errors/app.error';
-import { cleanEmail, mapLimit } from '@/common/utils';
-import { DEFAULT_BCRYPT_ROUNDS, type AuthConfig } from '@/config/configuration';
-import { num } from '@/config/env';
+import { mapLimit } from '@/common/utils';
+import type { AuthConfig } from '@/config/configuration';
+import type { ImportContext } from '@/infra/exchange/service';
 import { withScope } from '@/infra/repositories/common/helpers';
 import {
   InjectRepository,
@@ -39,17 +39,14 @@ export class UserService extends BaseService<
   }
 
   private hash(raw: string): Promise<string> {
-    const rounds =
-      this.config.get<AuthConfig>('auth')?.bcryptRounds ??
-      DEFAULT_BCRYPT_ROUNDS;
-    return bcrypt.hash(raw, rounds);
+    const { bcryptRounds } = this.config.getOrThrow<AuthConfig>('auth');
+    return bcrypt.hash(raw, bcryptRounds);
   }
 
   async create(dto: CreateUserDto, ctx?: ActionContext<User>): Promise<User> {
     return super.create(
       {
         ...dto,
-        email: cleanEmail(dto.email),
         password: await this.hash(dto.password),
       },
       ctx,
@@ -63,7 +60,7 @@ export class UserService extends BaseService<
   private async updateArgs(
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
-  ): Promise<[UpdateUserDto, ActionContext<User> | undefined]> {
+  ): Promise<{ dto: UpdateUserDto; ctx?: ActionContext<User> }> {
     let nextCtx = ctx;
     if (dto.isActive !== undefined) {
       if (ctx?.user?.role !== Role.ADMIN) throw AppError.forbidden();
@@ -76,15 +73,13 @@ export class UserService extends BaseService<
       };
     }
 
+    const password = dto.password ? await this.hash(dto.password) : undefined;
     const nextDto: UpdateUserDto = {
       ...dto,
-      ...(dto.email ? { email: cleanEmail(dto.email) } : undefined),
-      ...(dto.password
-        ? { password: await this.hash(dto.password) }
-        : undefined),
+      ...(password !== undefined && { password }),
     };
 
-    return [nextDto, nextCtx];
+    return { dto: nextDto, ctx: nextCtx };
   }
 
   async updateById(
@@ -92,7 +87,8 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateById(id, ...(await this.updateArgs(dto, ctx)));
+    const next = await this.updateArgs(dto, ctx);
+    return super.updateById(id, next.dto, next.ctx);
   }
 
   async updateOne(
@@ -100,7 +96,8 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateOne(where, ...(await this.updateArgs(dto, ctx)));
+    const next = await this.updateArgs(dto, ctx);
+    return super.updateOne(where, next.dto, next.ctx);
   }
 
   async updateMany(
@@ -108,7 +105,8 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<BulkResult> {
-    return super.updateMany(where, ...(await this.updateArgs(dto, ctx)));
+    const next = await this.updateArgs(dto, ctx);
+    return super.updateMany(where, next.dto, next.ctx);
   }
 
   updateProfile(
@@ -142,7 +140,7 @@ export class UserService extends BaseService<
   ): Promise<User> {
     return this.repo.create(
       {
-        email: cleanEmail(email),
+        email,
         firstName: profile.firstName,
         lastName: profile.lastName,
         provider: profile.provider,
@@ -156,24 +154,26 @@ export class UserService extends BaseService<
 
   syncAvatar(
     userId: string,
-    avatar?: string,
+    avatar: string,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    if (avatar === undefined) {
-      return this.getById(userId, { tx: ctx?.tx, scope: ctx?.scope });
-    }
     return this.repo.updateById(userId, { avatar }, ctx);
   }
 
   static hashImportRows(
     this: void,
     rows: ImportUserDto[],
+    ctx: ImportContext<User>,
   ): Promise<Partial<User>[]> {
-    const rounds = num('BCRYPT_ROUNDS') ?? DEFAULT_BCRYPT_ROUNDS;
+    if (!(ctx.service instanceof UserService)) {
+      throw new Error(
+        'UserService instance is required in ImportContext.service',
+      );
+    }
+    const userService = ctx.service;
     return mapLimit(rows, 8, async (row) => ({
       ...row,
-      email: cleanEmail(row.email),
-      password: await bcrypt.hash(row.password, rounds),
+      password: await userService.hash(row.password),
     }));
   }
 }

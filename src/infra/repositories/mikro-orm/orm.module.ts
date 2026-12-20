@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   Global,
   Inject,
@@ -8,77 +7,44 @@ import {
   type OnModuleInit,
   type Type,
 } from '@nestjs/common';
-import {
-  MikroORM,
-  RequestContext,
-  type EntityManager,
-  type Options,
-} from '@mikro-orm/core';
+import { MikroORM, type Options } from '@mikro-orm/core';
 import { MongoDriver } from '@mikro-orm/mongodb';
 import {
   MikroOrmModule,
   getMikroORMToken as getNestMikroORMToken,
 } from '@mikro-orm/nestjs';
-import { PostgreSqlDriver, SqlEntityManager } from '@mikro-orm/postgresql';
+import { PostgreSqlDriver } from '@mikro-orm/postgresql';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { bool, isProd, num, required, str } from '@/config/env';
+import { DB_CONTEXTS, dbConfig } from '@/config/database';
+import { bool, isProd } from '@/config/env';
 import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
-import { toQmarkSql } from '../common/helpers';
 import {
-  DB_CONTEXTS,
   DB_ORMS,
   entitiesOf,
-  isMongoContext,
   ORM_CONTEXT_NAMES,
   ORM_REPO_FACTORY,
   type OrmContext,
   type RepoFactory,
   type RepositoryConfig,
-  type TxHandle,
 } from '../common/repository';
 import { toEntitySchema } from './entity-schema';
 import { OrmRepository } from './orm.repository';
 
-interface OrmContextDefaults {
-  migrationPath: string;
-  poolMin: number;
-  poolMax: number;
-  timezone: string;
-}
-
-const CONTEXT_DEFAULTS: Record<OrmContext, OrmContextDefaults> = {
-  [DB_CONTEXTS.MAIN]: {
-    migrationPath: 'mikro/migrations/main',
-    poolMin: 1,
-    poolMax: 10,
-    timezone: '+07:00',
-  },
-  [DB_CONTEXTS.LOGS]: {
-    migrationPath: 'mikro/migrations/logs',
-    poolMin: 1,
-    poolMax: 10,
-    timezone: '+07:00',
-  },
+const CONTEXT_MIGRATION_PATHS: Record<OrmContext, string> = {
+  [DB_CONTEXTS.MAIN]: 'mikro/migrations/main',
+  [DB_CONTEXTS.LOGS]: 'mikro/migrations/logs',
 };
 
 export function databaseOptions(name: OrmContext): Options {
-  const defaults = CONTEXT_DEFAULTS[name];
-  if (!defaults) {
+  const migrationPath = CONTEXT_MIGRATION_PATHS[name];
+  if (!migrationPath) {
     throw new Error(`Database context "${String(name)}" chưa được đăng ký.`);
   }
 
   const prefix = `DB_${name.toUpperCase()}_`;
-  const uri = str(`${prefix}URI`);
-  const isMongo = isMongoContext(name);
-
-  const poolMin = num(`${prefix}POOL_MIN`) ?? defaults.poolMin;
-  const poolMax = num(`${prefix}POOL_MAX`) ?? defaults.poolMax;
-  if (poolMin > poolMax) {
-    throw new Error(
-      `Context "${name}": POOL_MIN (${poolMin}) > POOL_MAX (${poolMax}).`,
-    );
-  }
+  const cfg = dbConfig(name);
+  const { isMongo } = cfg;
 
   const entities = entitiesOf(name).map((cls) =>
     toEntitySchema(cls, { isMongo }),
@@ -147,149 +113,44 @@ export function databaseOptions(name: OrmContext): Options {
     return {
       ...shared,
       driver: MongoDriver,
-      clientUrl: isProd()
-        ? required(`${prefix}URI`)
-        : (uri ?? 'mongodb://localhost:27017/app'),
-      dbName: str(`${prefix}DATABASE`),
+      clientUrl: cfg.uri,
+      dbName: cfg.database,
       driverOptions: {
-        minPoolSize: poolMin,
-        maxPoolSize: poolMax,
+        minPoolSize: cfg.poolMin,
+        maxPoolSize: cfg.poolMax,
         maxIdleTimeMS: 30_000,
         connectTimeoutMS: 10_000,
       },
     };
   }
 
-  const explicitDbName = str(`${prefix}DATABASE`);
-  const dbName = uri
-    ? explicitDbName
-    : isProd()
-      ? required(`${prefix}DATABASE`)
-      : (explicitDbName ?? 'app');
-
   return {
     ...shared,
     driver: PostgreSqlDriver,
-    ...(uri && { clientUrl: uri }),
-    ...(dbName && { dbName }),
-    ...(!uri && {
-      host: str(`${prefix}HOST`) ?? 'localhost',
-      port: num(`${prefix}PORT`) ?? 5432,
-      user: str(`${prefix}USERNAME`),
-      password: str(`${prefix}PASSWORD`),
+    ...(cfg.uri && { clientUrl: cfg.uri }),
+    ...(cfg.database && { dbName: cfg.database }),
+    ...(!cfg.uri && {
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.password,
     }),
-    schema: str(`${prefix}SCHEMA`),
+    schema: cfg.schema,
     useBatchInserts: true,
     useBatchUpdates: true,
     batchSize: 500,
     driverOptions: {
-      connection: { timezone: str(`${prefix}TIMEZONE`) ?? defaults.timezone },
+      connection: { timezone: cfg.timezone },
     },
     pool: {
-      min: poolMin,
-      max: poolMax,
+      min: cfg.poolMin,
+      max: cfg.poolMax,
       idleTimeoutMillis: 30_000,
       reapIntervalMillis: 1_000,
       acquireTimeoutMillis: 30_000,
     },
-    migrations: { path: defaults.migrationPath, emit: 'js' },
+    migrations: { path: migrationPath, emit: 'js' },
   };
-}
-
-const txStorage = new AsyncLocalStorage<ReadonlyMap<symbol, EntityManager>>();
-const rootEmScopes = new WeakMap<EntityManager, symbol>();
-
-export function isMongoEm(em: EntityManager): boolean {
-  return em.getPlatform().usesDifferentSerializedPrimaryKey();
-}
-
-export function hasMikroTx(
-  scopeKey: symbol,
-  tx?: TxHandle,
-  detached?: boolean,
-): boolean {
-  if (detached) return false;
-  if (tx !== undefined && tx !== null) return true;
-  return txStorage.getStore()?.has(scopeKey) ?? false;
-}
-
-export function getRootEmScopeKey(rootEm: EntityManager): symbol {
-  let key = rootEmScopes.get(rootEm);
-  if (!key) {
-    key = Symbol('mikro_tx_scope');
-    rootEmScopes.set(rootEm, key);
-  }
-  return key;
-}
-
-export function narrowMikroEm(tx?: TxHandle): EntityManager | undefined {
-  if (tx === undefined || tx === null) return undefined;
-  const cand = tx as Partial<EntityManager>;
-  if (
-    typeof tx !== 'object' ||
-    typeof cand.findOne !== 'function' ||
-    typeof cand.transactional !== 'function' ||
-    typeof cand.getConnection !== 'function'
-  ) {
-    throw AppError.badRequest('INVALID_TX_HANDLE');
-  }
-  return tx as EntityManager;
-}
-
-export function activeEm(
-  rootEm: EntityManager,
-  scopeKey: symbol,
-  tx?: TxHandle,
-  detached?: boolean,
-): EntityManager {
-  const explicit = narrowMikroEm(tx);
-  if (explicit) return explicit;
-  if (!detached) {
-    const current = txStorage.getStore()?.get(scopeKey);
-    if (current) return current;
-    const request = RequestContext.getEntityManager(rootEm.name);
-    if (rootEm.global && request?.getDriver() === rootEm.getDriver()) {
-      return request;
-    }
-  }
-  return rootEm.fork({ clear: true });
-}
-
-export function runMikroTx<T>(
-  rootEm: EntityManager,
-  scopeKey: symbol,
-  fn: (tx: TxHandle) => Promise<T>,
-  existingTx?: TxHandle,
-): Promise<T> {
-  const base = activeEm(rootEm, scopeKey, existingTx);
-  const run = (txEm: EntityManager) => {
-    const next = new Map(txStorage.getStore());
-    next.set(scopeKey, txEm);
-    return txStorage.run(next, () => fn(txEm));
-  };
-  if (isMongoEm(rootEm) && base.getTransactionContext()) return run(base);
-  return base.transactional(run);
-}
-
-export async function execMikroRaw<R>(
-  em: EntityManager,
-  sql: string,
-  params: readonly unknown[],
-): Promise<R[]> {
-  if (!(em instanceof SqlEntityManager)) {
-    throw AppError.badRequest('QUERY_BUILDER_REQUIRES_SQL_DRIVER');
-  }
-  const compiled = toQmarkSql(sql, params);
-  const res: unknown = await em.execute(compiled.sql, compiled.params);
-  if (Array.isArray(res)) return res as R[];
-  if (
-    typeof res === 'object' &&
-    res !== null &&
-    Array.isArray((res as { rows?: unknown }).rows)
-  ) {
-    return (res as { rows: R[] }).rows;
-  }
-  return [];
 }
 
 @Injectable()
@@ -325,7 +186,7 @@ export class MigrationService implements OnModuleInit {
   }
 }
 
-export function getMikroORMToken(target?: Type<unknown> | string): string {
+function getMikroORMToken(target?: Type<unknown> | string): string {
   const name =
     typeof target === 'string'
       ? target
