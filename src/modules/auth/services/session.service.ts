@@ -5,7 +5,10 @@ import { JwtService } from '@nestjs/jwt';
 import { AppError } from '@/common/errors/app.error';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import type { AuthConfig } from '@/config/configuration';
-import { InjectRepository } from '@/infra/repositories/common/repository';
+import {
+  InjectRepository,
+  type TxHandle,
+} from '@/infra/repositories/common/repository';
 import type { User } from '@/modules/users/entities/user.entity';
 import type { JwtPayload, RequestMeta, TokenPair } from '../auth.types';
 import { SessionEntity } from '../entities/session.entity';
@@ -172,14 +175,19 @@ export class SessionService {
     return count > 0;
   }
 
-  async revokeAll(userId: string, exceptSessionId?: string): Promise<number> {
+  async revokeAll(
+    userIds: readonly string[],
+    exceptSessionId?: string,
+    tx?: TxHandle,
+  ): Promise<number> {
     const { count } = await this.repo.updateMany(
       {
-        userId,
+        userId: { $in: userIds },
         isRevoked: false,
         ...(exceptSessionId && { id: { $ne: exceptSessionId } }),
       },
       { isRevoked: true, revokedAt: new Date() },
+      { tx },
     );
     return count;
   }

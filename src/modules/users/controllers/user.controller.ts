@@ -31,6 +31,7 @@ export class UserController extends BaseController({
   },
   import: {
     beforeSave: UserService.hashImportRows,
+    afterSave: UserService.revokeImportSessions,
   },
   export: {
     fileName: 'danh-sach-nguoi-dung.xlsx',

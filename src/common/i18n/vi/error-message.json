@@ -91,5 +91,7 @@
   "error-token-expired": "Token xác thực đã hết hạn",
   "error-account-locked": "Tài khoản tạm thời bị khóa do đăng nhập sai nhiều lần",
   "error-account-locked-minutes": "Tài khoản tạm thời bị khóa do đăng nhập sai nhiều lần. Vui lòng thử lại sau {minutes} phút",
+  "error-oauth-provider-mismatch": "Email này đã được đăng ký bằng cách đăng nhập khác. Vui lòng dùng cách đăng nhập ban đầu",
+  "error-oauth-email-unverified": "Email chưa được nhà cung cấp đăng nhập xác minh",
   "error-request-timeout": "Yêu cầu xử lý quá thời gian quy định (Timeout)."
 }

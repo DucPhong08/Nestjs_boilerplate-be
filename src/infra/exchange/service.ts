@@ -122,6 +122,8 @@ export interface ImportConfig<E extends BaseRecord, I extends object> {
     rows: I[],
     ctx: ImportContext<E>,
   ) => Promise<object[]> | object[];
+  /** Chạy trong transaction ghi dữ liệu, ngay sau khi lưu; `rows` là kết quả của `beforeSave`. */
+  afterSave?: (rows: object[], ctx: ImportContext<E>) => Promise<void> | void;
   afterCommit?: (
     result: ImportCommitResult,
     ctx: { user: AuthUser },
@@ -512,6 +514,7 @@ export async function commitImport<E extends BaseRecord, I extends object>(
         await repo.upsertMany(toUpdate, keyFields, { tx, chunkSize });
       }
     }
+    await importCfg?.afterSave?.(prepared, { ...preSaveCtx, tx });
 
     return {
       created: toCreate.length,

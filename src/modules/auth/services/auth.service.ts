@@ -116,7 +116,7 @@ export class AuthService {
     meta?: RequestMeta,
   ): Promise<{ success: boolean; revokedCount: number }> {
     const revokedCount = await this.sessionService.revokeAll(
-      userId,
+      [userId],
       exceptSessionId,
     );
     this.audit({
@@ -142,6 +142,9 @@ export class AuthService {
     if (!profile.email) {
       throw AppError.unauthorized('error-invalid-credentials');
     }
+    if (profile.emailVerified === false) {
+      throw AppError.unauthorized('error-oauth-email-unverified');
+    }
     const email = cleanEmail(profile.email);
 
     let user = await this.userService.getOne(
@@ -151,6 +154,10 @@ export class AuthService {
     if (user) {
       if (user.deletedAt || !user.isActive) {
         throw AppError.unauthorized('error-user-disabled');
+      }
+      // Email trùng chưa chứng minh cùng một người: register không xác minh email.
+      if (user.provider !== profile.provider) {
+        throw AppError.unauthorized('error-oauth-provider-mismatch');
       }
       assertNotLocked(user);
       if (profile.avatar !== undefined && profile.avatar !== user.avatar) {

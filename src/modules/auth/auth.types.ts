@@ -24,6 +24,8 @@ export interface OAuthProfile {
   provider: AuthProvider;
   providerId: string;
   email: string;
+  /** Để trống khi nhà cung cấp không cho biết (Facebook). */
+  emailVerified?: boolean;
   firstName: string;
   lastName: string;
   avatar?: string;

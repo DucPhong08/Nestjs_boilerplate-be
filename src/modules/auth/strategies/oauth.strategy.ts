@@ -53,7 +53,10 @@ export class GoogleStrategy extends PassportStrategy(
     _refreshToken: string,
     profile: GoogleProfile,
   ): OAuthProfile {
-    return toOAuthProfile(AuthProvider.GOOGLE, profile);
+    return {
+      ...toOAuthProfile(AuthProvider.GOOGLE, profile),
+      emailVerified: profile.emails?.[0]?.verified === true,
+    };
   }
 }
 
