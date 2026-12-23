@@ -10,6 +10,9 @@ declare module 'pg' {
     max?: number;
     idleTimeoutMillis?: number;
     connectionTimeoutMillis?: number;
+    statement_timeout?: number;
+    lock_timeout?: number;
+    idle_in_transaction_session_timeout?: number;
     ssl?: boolean | Record<string, unknown>;
     options?: string;
   }
@@ -48,6 +51,7 @@ declare module 'pg' {
     ): Promise<QueryResult<R>>;
     end(): Promise<void>;
     on(event: 'error', listener: (err: Error) => void): this;
+    on(event: 'connect', listener: (client: PoolClient) => void): this;
   }
 
   export class DatabaseError extends Error {

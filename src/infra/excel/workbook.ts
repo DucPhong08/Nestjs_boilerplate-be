@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import type { Writable } from 'stream';
 import * as exceljs from 'exceljs';
 import { AppError, type ErrorDetail } from '@/common/errors/app.error';
@@ -334,8 +335,18 @@ export async function writeWorkbook(
   headerRow.font = { bold: true };
   headerRow.commit();
 
+  // Client ngắt giữa chừng thì 'drain' và 'finish' không bao giờ tới, chỉ có 'close'
+  const closed = stream.destroyed
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => {
+        stream.once('close', resolve);
+      });
   const pad = (n: number) => String(n).padStart(2, '0');
   for await (const batch of batches) {
+    if (stream.writableNeedDrain) {
+      await Promise.race([once(stream, 'drain'), closed]);
+    }
+    if (stream.destroyed) return;
     for (const entity of batch) {
       const rowValues: Record<string, unknown> = {};
       cols.forEach((col) => {
@@ -373,5 +384,5 @@ export async function writeWorkbook(
     }
   }
 
-  await wb.commit();
+  await Promise.race([wb.commit(), closed]);
 }

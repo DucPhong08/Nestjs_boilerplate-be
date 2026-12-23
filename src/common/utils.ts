@@ -85,6 +85,13 @@ export function flattenErrors(
   return details;
 }
 
+/** Cột varchar(255) từ chối cả dòng khi chuỗi do client gửi dài hơn giới hạn này. */
+const VARCHAR_MAX = 255;
+
+export function clipVarchar(text?: string): string | undefined {
+  return text?.slice(0, VARCHAR_MAX);
+}
+
 export function cleanEmail(email: string): string {
   return email.trim().toLowerCase();
 }

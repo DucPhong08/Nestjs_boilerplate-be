@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Inject, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import { Pool } from 'pg';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
@@ -9,6 +9,7 @@ import {
   isMongoContext,
   type DbContext,
 } from '@/config/database';
+import { requestTimeoutMs } from '@/config/env';
 
 export interface PgQueryResult<R = Record<string, unknown>> {
   rows: R[];
@@ -26,7 +27,6 @@ export interface PgClient {
 export interface PgPool extends PgClient {
   connect(): Promise<PgClient>;
   end(): Promise<void>;
-  on?(event: 'error', listener: (err: Error) => void): unknown;
 }
 
 export interface PgPoolConfig {
@@ -40,6 +40,9 @@ export interface PgPoolConfig {
   max?: number;
   idleTimeoutMillis?: number;
   connectionTimeoutMillis?: number;
+  statement_timeout?: number;
+  lock_timeout?: number;
+  idle_in_transaction_session_timeout?: number;
   ssl?: boolean | Record<string, unknown>;
   options?: string;
 }
@@ -83,36 +86,25 @@ export const PG_POOL_MAIN = 'PG_POOL_MAIN';
 export const PG_POOL_LOGS = 'PG_POOL_LOGS';
 export const PG_POOLS = Symbol('PG_POOLS');
 
-const trackedPools = new WeakSet<PgPool>();
-
-export function onPoolError(pool: PgPool, contextLabel = 'default'): void {
-  if (trackedPools.has(pool) || typeof pool.on !== 'function') return;
-  const logger = new Logger(`PgPool:${contextLabel}`);
-  pool.on('error', (err: Error) => {
-    logger.error(
-      `Lỗi kết nối PostgreSQL nhàn rỗi (${contextLabel}): ${err.message}`,
-      err.stack,
-    );
-  });
-  trackedPools.add(pool);
-}
-
 export function openPgPool(
   config: PgPoolConfig,
   contextLabel = 'default',
 ): PgPool {
+  const logger = new Logger(`PgPool:${contextLabel}`);
   const pool = new Pool(config);
-  onPoolError(pool, contextLabel);
+  // pg-pool chỉ nghe lỗi của client rảnh. Client đang mượn mà bị ngắt thì Node thoát nếu thiếu listener này
+  pool.on('connect', (client) => {
+    client.on('error', (err) => {
+      logger.error(`Mất kết nối PostgreSQL (${contextLabel}): ${err.message}`);
+    });
+  });
+  // Client rảnh bị ngắt thì pool phát lại đúng lỗi đã ghi ở trên
+  pool.on('error', () => undefined);
   return pool;
 }
 
-export class ManagedPgPool implements PgPool, OnModuleDestroy {
-  constructor(
-    private readonly pool: PgPool,
-    contextLabel = 'default',
-  ) {
-    onPoolError(pool, contextLabel);
-  }
+export class ManagedPgPool implements PgPool, OnApplicationShutdown {
+  constructor(private readonly pool: PgPool) {}
 
   query<R = Record<string, unknown>>(
     sql: string,
@@ -129,11 +121,8 @@ export class ManagedPgPool implements PgPool, OnModuleDestroy {
     return this.pool.end();
   }
 
-  on(event: 'error', listener: (err: Error) => void): unknown {
-    return this.pool.on?.(event, listener);
-  }
-
-  async onModuleDestroy(): Promise<void> {
+  // onModuleDestroy chạy trước khi HTTP đóng, lúc đó request đang xử lý vẫn cần pool
+  async onApplicationShutdown(): Promise<void> {
     await this.end();
   }
 }
@@ -147,6 +136,12 @@ export function getPgPoolToken(
 export const InjectPgPool = (
   context: DbContext | (string & {}) = DB_CONTEXTS.MAIN,
 ): ParameterDecorator => Inject(getPgPoolToken(context));
+
+/** Câu SQL phải dừng trước khi HTTP trả 408, nếu không lệnh ghi vẫn commit sau khi client đã nhận lỗi. */
+function statementTimeoutMs(): number {
+  const requestMs = requestTimeoutMs();
+  return requestMs > 0 ? Math.max(1_000, requestMs - 1_000) : 0;
+}
 
 export function pgPoolConfig(
   context: DbContext | (string & {}) = DB_CONTEXTS.MAIN,
@@ -167,6 +162,9 @@ export function pgPoolConfig(
     max: cfg.poolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
+    statement_timeout: statementTimeoutMs(),
+    lock_timeout: 5_000,
+    idle_in_transaction_session_timeout: 30_000,
     options: optParts.join(' '),
     ...(cfg.ssl !== undefined && { ssl: cfg.ssl }),
   };

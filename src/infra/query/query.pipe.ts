@@ -10,7 +10,7 @@ import {
   fieldKinds,
   type PropScalarKind,
 } from '@/infra/dto/mapper';
-import { withScope } from '@/infra/repositories/common/helpers';
+import { requireScope, withScope } from '@/infra/repositories/common/helpers';
 import {
   ABSOLUTE_MAX_LIMIT,
   DEFAULT_LIMIT,
@@ -45,13 +45,21 @@ export interface QueryPolicy<E> {
   idField?: (keyof E & string) | null;
 }
 
+/**
+ * Giới hạn bản ghi theo người dùng. Trả 'all' khi người dùng được xem tất cả;
+ * điều kiện rỗng hoặc có giá trị undefined bị từ chối bằng lỗi 403.
+ */
+export type ScopeFn<E extends object> = (
+  user?: AuthUser,
+) => WhereFilter<E> | 'all';
+
 export interface QueryParseConfig<E extends BaseRecord> {
   entity?: Type<E>;
   softDelete?: boolean;
   dto?: { condition?: Type<unknown> };
   access?: AccessPolicy;
   query?: QueryPolicy<E>;
-  scope?: (user?: AuthUser) => WhereFilter<E>;
+  scope?: ScopeFn<E>;
 }
 
 export interface ParsedQuery<E extends object> {
@@ -104,14 +112,13 @@ function escapeLike(raw: string): string {
 }
 
 export function scopeClause<E extends object>(
-  scopeFn: ((user?: AuthUser) => WhereFilter<E>) | undefined,
+  scopeFn: ScopeFn<E> | undefined,
   user?: AuthUser,
-): Record<string, unknown> | null {
-  if (!scopeFn) return null;
-  const clause = scopeFn(user);
-  return isPlainObject(clause) && Object.keys(clause).length > 0
-    ? clause
-    : null;
+): WhereFilter<E> | undefined {
+  const scope = scopeFn ? scopeFn(user) : 'all';
+  if (scope === 'all') return undefined;
+  requireScope(scope);
+  return scope;
 }
 
 // badQuery trả mã QUERY_* ở cấp trên (FE map theo mã); badField trả VALIDATION_ERROR kèm details từng trường.
@@ -580,10 +587,7 @@ export function applyScope<E extends BaseRecord>(
   const scoped = scopeClause(resource.scope, user);
   if ('where' in parsed) {
     return {
-      where: withScope(
-        parsed.where,
-        (scoped ?? undefined) as WhereFilter<E> | undefined,
-      ),
+      where: withScope(parsed.where, scoped),
       sort: parsed.sort,
       ...(parsed.select && { select: parsed.select }),
       page: parsed.page,
@@ -595,7 +599,7 @@ export function applyScope<E extends BaseRecord>(
   return {
     withDeleted,
     ...(parsed.select && { select: parsed.select }),
-    ...(scoped && { scope: scoped as WhereFilter<E> }),
+    ...(scoped && { scope: scoped }),
   };
 }
 

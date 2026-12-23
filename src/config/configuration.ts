@@ -6,6 +6,7 @@ import {
   isProd,
   mode,
   num,
+  requestTimeoutMs,
   required,
   secret,
   str,
@@ -112,7 +113,7 @@ export default (): AppConfiguration => {
       mode: mode(),
       host: str('HOST') ?? '0.0.0.0',
       port: num('PORT') ?? 3000,
-      timeout: num('REQUEST_TIMEOUT_MS') ?? 15_000,
+      timeout: requestTimeoutMs(),
       corsOrigins: corsOrigins(),
     },
     database: {

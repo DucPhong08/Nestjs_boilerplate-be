@@ -140,7 +140,10 @@ export function databaseOptions(name: OrmContext): Options {
     useBatchUpdates: true,
     batchSize: 500,
     driverOptions: {
-      connection: { timezone: cfg.timezone },
+      connection: {
+        options: `-c timezone=${cfg.timezone}`,
+        ...(cfg.ssl !== undefined && { ssl: cfg.ssl }),
+      },
     },
     pool: {
       min: cfg.poolMin,

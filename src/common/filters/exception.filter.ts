@@ -66,6 +66,28 @@ const DB_RULES: readonly DbRule[] = [
     status: HttpStatus.BAD_REQUEST,
     code: 'CHECK_VIOLATION',
   },
+  {
+    // Hết thời gian, chờ khóa, deadlock, mất hoặc hết kết nối: gửi lại có thể thành công
+    names: [],
+    codes: [
+      '57014',
+      '55P03',
+      '25P03',
+      '40001',
+      '40P01',
+      '53300',
+      '57P01',
+      '57P02',
+      '57P03',
+      '08000',
+      '08001',
+      '08003',
+      '08004',
+      '08006',
+    ],
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    code: 'SERVICE_UNAVAILABLE',
+  },
 ];
 
 const VALIDATION_FALLBACK_CODES = new Set<string>([
@@ -383,7 +405,8 @@ export class AppExceptionFilter implements ExceptionFilter {
 
     if (!res || typeof res.status !== 'function') return;
     if (res.headersSent) {
-      res.end();
+      // end() sẽ khiến client tưởng file tải dở là tải xong
+      if (!res.writableEnded) res.destroy();
       return;
     }
 

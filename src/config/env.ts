@@ -44,6 +44,9 @@ export const num = (key: string): number | undefined => {
   return parsed;
 };
 
+export const requestTimeoutMs = (): number =>
+  num('REQUEST_TIMEOUT_MS') ?? 15_000;
+
 export const bool = (key: string): boolean | undefined => {
   const value = str(key)?.toLowerCase();
   if (value === 'true') return true;

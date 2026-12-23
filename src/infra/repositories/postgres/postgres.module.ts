@@ -29,7 +29,6 @@ import { RawRepository } from './raw.repository';
           ? undefined
           : new ManagedPgPool(
               openPgPool(pgPoolConfig(DB_CONTEXTS.MAIN), DB_CONTEXTS.MAIN),
-              DB_CONTEXTS.MAIN,
             ),
     },
     {
@@ -39,7 +38,6 @@ import { RawRepository } from './raw.repository';
           ? undefined
           : new ManagedPgPool(
               openPgPool(pgPoolConfig(DB_CONTEXTS.LOGS), DB_CONTEXTS.LOGS),
-              DB_CONTEXTS.LOGS,
             ),
     },
     {
