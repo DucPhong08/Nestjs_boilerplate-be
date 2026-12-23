@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { json } from 'express';
 import { AppModule } from './app.module';
 import type { AppConfig } from './config/configuration';
 import { isProd } from './config/env';
@@ -23,7 +24,9 @@ export async function bootstrap(): Promise<void> {
 
   app.set('trust proxy', 1);
   app.enableShutdownHooks();
-  app.useBodyParser('json', { limit: '5mb' });
+  // Chỉ route import nhận nhiều dòng; body được đọc trước guard nên route khác giữ mức thấp
+  app.use('/:resource/import', json({ limit: '5mb' }));
+  app.useBodyParser('json', { limit: '100kb' });
   app.enableCors({ origin: appCfg.corsOrigins, credentials: true });
 
   const swaggerConfig = new DocumentBuilder()

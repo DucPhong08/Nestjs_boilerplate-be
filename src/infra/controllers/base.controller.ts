@@ -22,6 +22,7 @@ import {
 } from '@nestjs/swagger';
 import { Type as TransformType } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsObject,
@@ -48,12 +49,14 @@ import {
   type ParsedQueryInput,
   type ParsedSelectInput,
   type QueryPolicy,
+  type ScopeFn,
 } from '@/infra/query/query.pipe';
-import type {
-  ActionContext,
-  BulkResult,
-  PageResult,
-  WhereFilter,
+import {
+  ABSOLUTE_MAX_LIMIT,
+  type ActionContext,
+  type BulkResult,
+  type PageResult,
+  type WhereFilter,
 } from '@/infra/repositories/common/repository';
 import type { BaseService } from '@/infra/services/base.service';
 import { addExchangeRoutes } from './exchange.routes';
@@ -96,7 +99,7 @@ export interface BaseControllerConfig<
   };
   access?: AccessPolicy;
   query?: QueryPolicy<E>;
-  scope?: (user?: AuthUser) => WhereFilter<E>;
+  scope?: ScopeFn<E>;
   columns?: Record<string, ColumnDef>;
   import?: ImportOption<E, I>;
   export?: ExportOption;
@@ -318,10 +321,11 @@ function BaseRoute<E extends BaseRecord>(
 class EmptyDto {}
 
 export class DeleteManyDto {
-  @ApiProperty({ type: [String] })
+  @ApiProperty({ type: [String], maxItems: ABSOLUTE_MAX_LIMIT })
   @IsArray()
   @IsString({ each: true })
   @ArrayMinSize(1)
+  @ArrayMaxSize(ABSOLUTE_MAX_LIMIT)
   ids!: string[];
 }
 
@@ -330,10 +334,11 @@ function bulkUpdateDto<U extends object>(
   entityName: string,
 ): Type<{ ids: string[]; data: U }> {
   class BulkUpdateDto {
-    @ApiProperty({ type: [String] })
+    @ApiProperty({ type: [String], maxItems: ABSOLUTE_MAX_LIMIT })
     @IsArray()
     @IsString({ each: true })
     @ArrayMinSize(1)
+    @ArrayMaxSize(ABSOLUTE_MAX_LIMIT)
     ids!: string[];
 
     @ApiProperty({ type: () => UpdateDto })
@@ -353,7 +358,7 @@ function scopedAction<E extends BaseRecord>(
   user: AuthUser,
 ): ActionContext<E> {
   const scope = scopeClause(config.scope, user);
-  return { user, ...(scope && { scope: scope as WhereFilter<E> }) };
+  return { user, ...(scope && { scope }) };
 }
 
 function crudHost<

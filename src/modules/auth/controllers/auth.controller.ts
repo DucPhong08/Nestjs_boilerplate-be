@@ -4,6 +4,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Authenticated, Public, ReqUser } from '@/common/decorators';
 import type { AuthUser } from '@/common/interfaces/auth-user';
+import { clipVarchar } from '@/common/utils';
 import type {
   AuthResult,
   OAuthProfile,
@@ -16,8 +17,8 @@ import { AuthService } from '../services/auth.service';
 import { OAuthGuard } from '../strategies/oauth.strategy';
 
 const metaOf = (req: Pick<Request, 'ip' | 'headers'>): RequestMeta => ({
-  ipAddress: req.ip,
-  userAgent: req.headers['user-agent'],
+  ipAddress: clipVarchar(req.ip),
+  userAgent: clipVarchar(req.headers['user-agent']),
 });
 
 const GoogleGuard = OAuthGuard('google');

@@ -4,7 +4,7 @@ import {
   Injectable,
   Logger,
   Module,
-  type OnModuleDestroy,
+  type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -23,7 +23,7 @@ export interface LockOptions {
 }
 
 @Injectable()
-export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
+export class RedisCacheService implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(RedisCacheService.name);
   private readonly cfg: CacheConfig;
   private readonly inFlight = new Map<string, Promise<unknown>>();
@@ -81,7 +81,8 @@ export class RedisCacheService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  // onModuleDestroy chạy trước khi HTTP đóng, lúc đó request đang xử lý vẫn cần Redis
+  async onApplicationShutdown(): Promise<void> {
     if (!this.client?.isOpen) return;
     try {
       await this.client.quit();

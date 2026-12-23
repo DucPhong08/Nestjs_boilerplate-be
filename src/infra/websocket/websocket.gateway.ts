@@ -33,6 +33,7 @@ interface AuthedSocket extends Socket {
 
 export const WS_PACKET_AUTH_TTL_MS = 5_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_MESSAGE_BYTES = 16 * 1024;
 
 const roomOf = (userId: string): string => `user:${userId}`;
 
@@ -130,6 +131,7 @@ function packetAuth(
     credentials: true,
   },
   namespace: '/',
+  maxHttpBufferSize: MAX_MESSAGE_BYTES,
 })
 export class WebsocketGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
@@ -224,14 +226,6 @@ export class WebsocketGateway
     this.logger.log(
       `User ${client.userId ?? 'unknown'} ngắt kết nối (${client.id}) | clients: ${this.clientCount()}`,
     );
-  }
-
-  @SubscribeMessage('message')
-  onMessage(
-    @MessageBody() data: unknown,
-    @ConnectedSocket() client: AuthedSocket,
-  ): void {
-    client.emit('message', { echo: data, userId: client.userId });
   }
 
   @SubscribeMessage('join-room')

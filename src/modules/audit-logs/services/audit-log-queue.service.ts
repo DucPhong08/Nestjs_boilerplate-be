@@ -2,8 +2,25 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bull';
 import type { Queue } from 'bull';
 import { AuditLogJob, QueueName } from '@/common/constants';
+import { clipVarchar } from '@/common/utils';
 import type { AuditLogJobPayload, LogActionData } from '../dto/audit-log.dto';
 import { AuditLogService } from './audit-log.service';
+
+const CLIENT_TEXT_FIELDS = [
+  'entityId',
+  'uEmail',
+  'ipAddress',
+  'userAgent',
+  'endpoint',
+] as const satisfies readonly (keyof LogActionData)[];
+
+function fitColumns(data: LogActionData): LogActionData {
+  const fitted = { ...data };
+  for (const field of CLIENT_TEXT_FIELDS) {
+    if (fitted[field]) fitted[field] = clipVarchar(fitted[field]);
+  }
+  return fitted;
+}
 
 @Injectable()
 export class AuditLogQueueService {
@@ -17,8 +34,11 @@ export class AuditLogQueueService {
   ) {}
 
   dispatch(data: LogActionData): void {
-    if (!this.auditQueue) {
-      this.auditLogService.log(data).catch((err) => {
+    const log = fitColumns(data);
+
+    // Redis mất kết nối thì Bull giữ job trong RAM của Node, nên ghi thẳng vào database
+    if (this.auditQueue?.client.status !== 'ready') {
+      this.auditLogService.log(log).catch((err) => {
         this.logger.error(
           `Direct audit log write failed: ${(err as Error).message}`,
         );
@@ -29,7 +49,7 @@ export class AuditLogQueueService {
     this.auditQueue
       .add(
         AuditLogJob.PROCESS_BATCH,
-        { log: data },
+        { log },
         {
           attempts: 3,
           backoff: 1000,

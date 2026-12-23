@@ -10,6 +10,7 @@ import type { LogActionData } from '../dto/audit-log.dto';
 import { AuditLog } from '../entities/audit-log.entity';
 
 const DEFAULT_RETENTION_DAYS = 90;
+const CLEANUP_BATCH_SIZE = 5_000;
 
 @Injectable()
 export class AuditLogService extends BaseService<AuditLog> {
@@ -29,10 +30,19 @@ export class AuditLogService extends BaseService<AuditLog> {
   async cleanup(days: number): Promise<number> {
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - days);
-    const { count } = await this.repo.deleteMany(
+    // Xóa theo lô để bảng lớn không vượt statement_timeout của pool
+    const batches = this.repo.streamKeyset(
       { createdAt: { $lt: cutoff } },
-      { hard: true, detached: true },
+      { select: ['id'], batchSize: CLEANUP_BATCH_SIZE },
     );
+    let count = 0;
+    for await (const rows of batches) {
+      const deleted = await this.repo.deleteMany(
+        { id: { $in: rows.map((row) => row.id) } },
+        { hard: true, detached: true },
+      );
+      count += deleted.count;
+    }
     this.logger.log(
       `Audit log cleanup (${days}d retention) removed ${count} records`,
     );

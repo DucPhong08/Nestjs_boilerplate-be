@@ -21,7 +21,8 @@ const DEFAULT_DB_HOST = 'localhost';
 const DEFAULT_DB_PORT = 5432;
 const DEFAULT_POOL_MIN = 1;
 const DEFAULT_POOL_MAX = 10;
-const DEFAULT_TIMEZONE = '+07:00';
+// PostgreSQL đọc '+07:00' theo kiểu POSIX, tức UTC-7, nên phải dùng tên vùng
+const DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const SAFE_OPTION_RE = /^[a-zA-Z0-9_+\-:/.,]+$/;
 
 export interface DbConnectionConfig {

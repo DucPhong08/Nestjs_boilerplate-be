@@ -166,14 +166,31 @@ export function requireFilter(
   }
 }
 
+function hasGap(node: unknown): boolean {
+  if (node === undefined) return true;
+  if (Array.isArray(node)) return node.some(hasGap);
+  if (!isPlainObject(node)) return false;
+  const values = Object.values(node);
+  return !values.length || values.some(hasGap);
+}
+
+/** Phạm vi thiếu giá trị thì từ chối: bỏ qua điều kiện thiếu sẽ mở quyền cho mọi bản ghi. */
+export function requireScope(
+  scope: unknown,
+  jsonFields?: ReadonlySet<string>,
+): void {
+  if (hasGap(scope) || !hasFilter(scope, jsonFields)) {
+    throw AppError.forbidden();
+  }
+}
+
 export function withScope<E extends object>(
   where: WhereFilter<E> | undefined,
   scope?: WhereFilter<E>,
   jsonFields?: ReadonlySet<string>,
 ): WhereFilter<E> {
-  if (!scope || !hasFilter(scope, jsonFields)) {
-    return (where ?? {}) as WhereFilter<E>;
-  }
+  if (!scope) return (where ?? {}) as WhereFilter<E>;
+  requireScope(scope, jsonFields);
   const hasAnyKey =
     Boolean(where) &&
     isPlainObject(where) &&
