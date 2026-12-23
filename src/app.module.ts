@@ -32,7 +32,7 @@ import { TimeoutInterceptor } from './common/interceptors/timeout.interceptor';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 import { LoggingMiddleware } from './common/middleware/logging.middleware';
 import { validationPipe } from './common/pipes/validation.pipe';
-import configuration from './config/configuration';
+import configuration, { type RedisConfig } from './config/configuration';
 import { hasRedisConfigured, isProd } from './config/env';
 import { DatabaseModule } from './infra/repositories/database.module';
 import { CacheModule } from './infra/cache/redis-cache.service';
@@ -60,11 +60,7 @@ const hasRedis = hasRedisConfigured();
             inject: [ConfigService],
             useFactory: (config: ConfigService) => ({
               redis: {
-                host: config.get<string>('cache.redis.host', 'localhost'),
-                port: config.get<number>('cache.redis.port', 6379),
-                password:
-                  config.get<string>('cache.redis.password') || undefined,
-                db: config.get<number>('cache.redis.db', 0),
+                ...config.getOrThrow<RedisConfig>('queue.redis'),
                 maxRetriesPerRequest: null,
               },
             }),

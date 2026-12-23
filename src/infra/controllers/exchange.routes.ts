@@ -91,9 +91,39 @@ export function toImportPayload(
 const EXCEL_CONTENT_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const UPLOAD = UseInterceptors(
-  FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }),
+  FileInterceptor('file', {
+    limits: {
+      fileSize: 10 * 1024 * 1024,
+      files: 1,
+      fields: 5,
+      parts: 6,
+      fieldSize: 1024,
+    },
+  }),
 );
+const MAX_CONCURRENT_IMPORTS = 2;
+const MAX_CONCURRENT_EXPORTS = 2;
 const CONSUMES_IMPORT = ApiConsumes('multipart/form-data', 'application/json');
+
+/**
+ * Đếm theo lượt chạy thật chứ không theo request: request hết giờ hoặc bị ngắt thì việc vẫn còn chạy.
+ * Nhập và xuất đếm riêng để client tải chậm không chặn người đang nhập.
+ */
+function limitConcurrency(max: number) {
+  let active = 0;
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (active >= max) throw AppError.serviceUnavailable('EXCHANGE_BUSY');
+    active++;
+    try {
+      return await work();
+    } finally {
+      active--;
+    }
+  };
+}
+
+const runImport = limitConcurrency(MAX_CONCURRENT_IMPORTS);
+const runExport = limitConcurrency(MAX_CONCURRENT_EXPORTS);
 
 type ExchangeRouteName =
   | 'importTemplate'
@@ -205,7 +235,9 @@ export function addExchangeRoutes<
       @Query() query: ImportQueryDto,
     ): Promise<ImportCheckResult<I>> {
       const payload = toImportPayload(file, body, query);
-      return validateImport(payload, exchangeCfg, this.service.repo, user);
+      return runImport(() =>
+        validateImport(payload, exchangeCfg, this.service.repo, user),
+      );
     }
 
     @ExchangeRoute('importErrors', config)
@@ -217,11 +249,9 @@ export function addExchangeRoutes<
     ): Promise<void> {
       const user = (res.req as { user?: AuthUser } | undefined)
         ?.user as AuthUser;
-      const buf = await errorWorkbook(
-        toImportPayload(file, body, query),
-        exchangeCfg,
-        this.service.repo,
-        user,
+      const payload = toImportPayload(file, body, query);
+      const buf = await runImport(() =>
+        errorWorkbook(payload, exchangeCfg, this.service.repo, user),
       );
       sendWorkbook(res, `loi-nhap-${slug}.xlsx`, buf);
     }
@@ -234,7 +264,9 @@ export function addExchangeRoutes<
       @Query() query: ImportQueryDto,
     ): Promise<ImportCommitResult> {
       const payload = toImportPayload(file, body, query);
-      return commitImport(payload, exchangeCfg, this.service, user);
+      return runImport(() =>
+        commitImport(payload, exchangeCfg, this.service, user),
+      );
     }
 
     @ExchangeRoute('exportXlsx', config)
@@ -249,13 +281,15 @@ export function addExchangeRoutes<
       }
       const query = applyScope(parsed, config, user);
       const exportCfg = exportConfig(config.export);
-      setWorkbookHeaders(res, exportCfg?.fileName ?? `${slug}.xlsx`);
-      await exportToWritable({
-        stream: res,
-        cols,
-        query,
-        resource: exchangeCfg,
-        repo: this.service.repo,
+      await runExport(() => {
+        setWorkbookHeaders(res, exportCfg?.fileName ?? `${slug}.xlsx`);
+        return exportToWritable({
+          stream: res,
+          cols,
+          query,
+          resource: exchangeCfg,
+          repo: this.service.repo,
+        });
       });
     }
   }

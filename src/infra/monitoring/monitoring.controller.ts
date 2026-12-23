@@ -39,13 +39,7 @@ export class MonitoringController {
   @Get('health')
   @Public()
   health() {
-    return {
-      status: 'ok',
-      workerId: process.pid,
-      uptime: process.uptime(),
-      memory: process.memoryUsage(),
-      timestamp: new Date().toISOString(),
-    };
+    return { status: 'ok' };
   }
 
   @Get('ready')
@@ -119,6 +113,7 @@ export class MonitoringController {
         heapTotal: mem.heapTotal,
         heapUsed: mem.heapUsed,
         external: mem.external,
+        arrayBuffers: mem.arrayBuffers,
         heapUsedPercent: ((mem.heapUsed / mem.heapTotal) * 100).toFixed(2),
       },
       cpu: {

@@ -1,9 +1,14 @@
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import type { Writable } from 'stream';
 import * as exceljs from 'exceljs';
-import { AppError, type ErrorDetail } from '@/common/errors/app.error';
+import { AppError } from '@/common/errors/app.error';
 import { readProp } from '@/common/utils';
 import { MAX_IMPORT_ROWS } from '@/infra/repositories/common/repository';
+import { cellToText, type SheetJob, type SheetReply } from './sheet-reader';
+
+const READER_HEAP_MB = 256;
+const READER_TIMEOUT_MS = 15_000;
 
 export const COLUMN_TYPES = [
   'string',
@@ -47,13 +52,6 @@ export interface ErrorSheetRow {
   errorText: string;
 }
 
-export function cellToText(val: unknown): string {
-  if (typeof val === 'string') return val;
-  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
-  if (val instanceof Date) return val.toISOString();
-  return '';
-}
-
 function colLetter(colIdx1Based: number): string {
   let n = colIdx1Based;
   let out = '';
@@ -62,17 +60,6 @@ function colLetter(colIdx1Based: number): string {
     n = Math.floor((n - 1) / 26);
   }
   return out;
-}
-
-function unwrapCell(val: exceljs.CellValue): unknown {
-  if (val === null || val === undefined) return undefined;
-  if (val instanceof Date || typeof val !== 'object') return val;
-  if ('result' in val) return val.result ?? undefined;
-  if ('richText' in val && Array.isArray(val.richText)) {
-    return val.richText.map((part) => part.text).join('');
-  }
-  if ('text' in val && typeof val.text === 'string') return val.text;
-  return undefined;
 }
 
 export function escapeFormula(value: unknown): unknown {
@@ -194,80 +181,47 @@ export async function templateBuffer(cols: ResolvedColumn[]): Promise<Buffer> {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+/**
+ * ExcelJS chưa vá lỗi treo và cạn bộ nhớ với file tạo có chủ ý, nên file được đọc trong tiến trình
+ * con: hỏng thì chỉ lượt import đó lỗi. Worker thread không thay được vì terminate() không dừng
+ * được vòng lặp kẹt.
+ */
 export async function parseExcelBuffer(
   buffer: Buffer,
   cols: ResolvedColumn[],
 ): Promise<RawSheetRow[]> {
   if (!buffer.length) throw AppError.badRequest('IMPORT_EMPTY_FILE');
-  const wb = new exceljs.Workbook();
-  try {
-    const copy = new Uint8Array(buffer.byteLength);
-    copy.set(buffer);
-    await wb.xlsx.load(copy.buffer);
-  } catch {
-    throw AppError.badRequest('INVALID_EXCEL_FILE');
-  }
 
-  const sheet = wb.worksheets[0];
-  if (!sheet || sheet.rowCount < 2) {
-    throw AppError.badRequest('IMPORT_EMPTY_FILE');
-  }
+  const res = await runSheetReader({ buffer, cols, maxRows: MAX_IMPORT_ROWS });
+  if ('code' in res) throw AppError.badRequest(res.code, res.details);
+  return res.rows;
+}
 
-  const normHeader = (s: string) =>
-    s.replace(/\*+$/, '').normalize('NFC').trim().toLowerCase();
-  const byHeader = new Map<string, ResolvedColumn>();
-  for (const col of cols) {
-    byHeader.set(normHeader(col.label), col);
-    byHeader.set(normHeader(col.field), col);
-  }
-
-  const colIndexMap = new Map<number, ResolvedColumn>();
-  sheet.getRow(1).eachCell((cell, colNumber) => {
-    const key = normHeader(cellToText(unwrapCell(cell.value)));
-    if (!key || key === 'lỗi' || key === 'error') return;
-    const matched = byHeader.get(key);
-    if (matched) colIndexMap.set(colNumber, matched);
+function runSheetReader(job: SheetJob): Promise<SheetReply> {
+  return new Promise((resolve, reject) => {
+    const child = fork(require.resolve('./sheet-reader'), [], {
+      // Nhóm tiến trình riêng để tín hiệu tắt app không giết lượt đọc mà request đang chờ
+      detached: true,
+      env: {},
+      execArgv: [`--max-old-space-size=${READER_HEAP_MB}`],
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      timeout: READER_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+    let res: SheetReply | undefined;
+    child.once('message', (msg) => {
+      res = msg as SheetReply;
+    });
+    child.once('error', reject);
+    child.once('close', (exitCode, signal) => {
+      if (res) return resolve(res);
+      // Hết giờ hoặc hết bộ nhớ thì chết vì tín hiệu; thoát bằng mã là lỗi của app
+      if (signal) return resolve({ code: 'EXCEL_FILE_TOO_LARGE' });
+      reject(new Error(`Tiến trình đọc Excel thoát với mã ${exitCode}`));
+    });
+    child.send(job);
   });
-
-  const mapped = new Set([...colIndexMap.values()].map((c) => c.field));
-  const missing = cols.filter((c) => c.required && !mapped.has(c.field));
-  if (!colIndexMap.size || missing.length) {
-    throw AppError.badRequest(
-      'IMPORT_INVALID_HEADERS',
-      missing.map<ErrorDetail>((c) => ({
-        field: c.field,
-        code: 'MISSING_HEADER',
-        message: `Thiếu cột bắt buộc "${c.label}"`,
-        args: { label: c.label },
-      })),
-    );
-  }
-
-  const out: RawSheetRow[] = [];
-  sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    if (rowNumber === 1) return;
-    const record: Record<string, unknown> = {};
-    let hasValue = false;
-    for (const [colIdx, col] of colIndexMap.entries()) {
-      const val = unwrapCell(row.getCell(colIdx).value);
-      if (
-        val !== undefined &&
-        val !== null &&
-        !(typeof val === 'string' && !val.trim())
-      ) {
-        hasValue = true;
-        record[col.field] = val;
-      }
-    }
-    if (!hasValue) return;
-    if (out.length >= MAX_IMPORT_ROWS) {
-      throw AppError.badRequest('IMPORT_MAX_ROWS_EXCEEDED');
-    }
-    out.push({ rowNumber, raw: record });
-  });
-
-  if (!out.length) throw AppError.badRequest('IMPORT_EMPTY_FILE');
-  return out;
 }
 
 export async function errorBuffer(

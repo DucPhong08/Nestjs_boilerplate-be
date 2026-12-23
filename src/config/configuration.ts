@@ -7,7 +7,6 @@ import {
   mode,
   num,
   requestTimeoutMs,
-  required,
   secret,
   str,
 } from './env';
@@ -35,16 +34,22 @@ export interface AuthConfig {
   bcryptRounds: number;
 }
 
+export interface RedisConfig {
+  host: string;
+  port: number;
+  password?: string;
+  db: number;
+}
+
 export interface CacheConfig {
   ttl: number;
   prefix: string;
   failClosed?: boolean;
-  redis?: {
-    host: string;
-    port: number;
-    password?: string;
-    db: number;
-  };
+  redis?: RedisConfig;
+}
+
+export interface QueueConfig {
+  redis?: RedisConfig;
 }
 
 export interface OAuthClientConfig {
@@ -68,6 +73,7 @@ export interface AppConfiguration {
   database: DatabaseConfig;
   auth: AuthConfig;
   cache: CacheConfig;
+  queue: QueueConfig;
   oauth: OAuthConfig;
 }
 
@@ -84,6 +90,17 @@ const oauthProvider = (prefix: string): OAuthClientConfig => ({
   clientSecret: str(`${prefix}_CLIENT_SECRET`) ?? '',
   callbackUrl: str(`${prefix}_CALLBACK_URL`) ?? '',
 });
+
+function redisConfig(prefix: string): RedisConfig | undefined {
+  const host = str(`${prefix}_HOST`);
+  if (!host) return undefined;
+  return {
+    host,
+    port: num(`${prefix}_PORT`) ?? 6379,
+    password: str(`${prefix}_PASSWORD`),
+    db: num(`${prefix}_DB`) ?? 0,
+  };
+}
 
 export const corsOrigins = (): boolean | string[] => {
   const raw = str('CORS_ORIGINS');
@@ -134,15 +151,10 @@ export default (): AppConfiguration => {
       ttl: num('CACHE_TTL') ?? 300,
       prefix: str('CACHE_PREFIX') ?? 'app',
       failClosed: bool('CACHE_LOCK_FAIL_CLOSED') ?? false,
-      redis: str('REDIS_HOST')
-        ? {
-            host: required('REDIS_HOST'),
-            port: num('REDIS_PORT') ?? 6379,
-            password: str('REDIS_PASSWORD'),
-            db: num('REDIS_DB') ?? 0,
-          }
-        : undefined,
+      redis: redisConfig('REDIS'),
     },
+    // Cache được phép xóa khóa khi đầy, hàng đợi thì không, nên hàng đợi có thể trỏ sang Redis riêng
+    queue: { redis: redisConfig('QUEUE_REDIS') ?? redisConfig('REDIS') },
     oauth: {
       google: oauthProvider('GOOGLE'),
       facebook: oauthProvider('FACEBOOK'),
