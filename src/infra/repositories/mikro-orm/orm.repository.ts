@@ -11,7 +11,7 @@ import {
 } from '@mikro-orm/core';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { chunk, readProp } from '@/common/utils';
+import { chunk, posInt, readProp } from '@/common/utils';
 import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
 import { fieldKinds } from '@/infra/dto/mapper';
 import {
@@ -22,7 +22,6 @@ import {
   pageResult,
   pageSort,
   paginate,
-  posInt,
   requireFilter,
   rowsToMap,
   singlePk,
@@ -31,7 +30,6 @@ import {
 import {
   AbstractRepository,
   DEFAULT_MANY_LIMIT,
-  EXPORT_STREAM_BATCH_SIZE,
   IMPORT_CHUNK_SIZE,
   type ActionContext,
   type BulkResult,
@@ -50,15 +48,15 @@ import {
   toEntitySchema,
 } from './entity-schema';
 import {
+  activeEm,
   execMikroRaw,
   getRootEmScopeKey,
   hasMikroTx,
   isMongoEm,
-  activeEm,
   runMikroTx,
-} from './orm.module';
+} from './em';
 
-export interface MikroRepoMeta<E extends object> {
+interface MikroRepoMeta<E extends object> {
   idField: keyof E & string;
   supportsSoftDelete: boolean;
   hiddenFields: ReadonlySet<string>;
@@ -69,7 +67,7 @@ export interface MikroRepoMeta<E extends object> {
   autoUpdatedAt: boolean;
 }
 
-export function ormMeta<E extends BaseRecord>(
+function ormMeta<E extends BaseRecord>(
   entityClass: Type<E>,
   config?: Partial<RepositoryConfig<E>>,
 ): MikroRepoMeta<E> {
@@ -116,7 +114,7 @@ export function ormMeta<E extends BaseRecord>(
   };
 }
 
-export function assertFields(
+function assertFields(
   fields: Iterable<string>,
   allowedFields: ReadonlySet<string>,
 ): void {
@@ -128,7 +126,7 @@ export function assertFields(
   }
 }
 
-export function validateMikroSort(
+function validateMikroSort(
   sort: QueryOptions['sort'] | undefined,
   allowedFields: ReadonlySet<string>,
 ): Record<string, SortOrder> | undefined {
@@ -148,7 +146,7 @@ export function validateMikroSort(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-export function mikroWhere<E extends object>(params: {
+function mikroWhere<E extends object>(params: {
   where?: WhereFilter<E>;
   opts?: { scope?: WhereFilter<E>; withDeleted?: boolean };
   idField: string;
@@ -258,9 +256,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
 
   protected toWriteData(
     data: Record<string, unknown>,
-    mode: 'create' | 'update',
   ): Record<string, unknown> {
-    void mode;
     return data;
   }
 
@@ -465,7 +461,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
   }
 
   async create(data: object, opts?: ActionContext<E>): Promise<E> {
-    const norm = this.toWriteData(data as Record<string, unknown>, 'create');
+    const norm = this.toWriteData(data as Record<string, unknown>);
     const payload = toCreateRow(norm, this.meta, new Date());
     const em = this.em(opts?.tx, opts?.detached);
     const entity = em.create<E>(this.entityClass, payload, { partial: true });
@@ -482,7 +478,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const now = new Date();
     const prepared = rows.map((row) =>
       toCreateRow(
-        this.toWriteData(row as Record<string, unknown>, 'create'),
+        this.toWriteData(row as Record<string, unknown>),
         this.meta,
         now,
       ),
@@ -517,7 +513,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const now = new Date();
     const deletedFlags: boolean[] = [];
     const prepared = rows.map((row) => {
-      const norm = this.toWriteData(row as Record<string, unknown>, 'create');
+      const norm = this.toWriteData(row as Record<string, unknown>);
       deletedFlags.push(norm.deletedAt !== undefined);
       const preparedRow = toCreateRow(norm, this.meta, now);
       for (const field of conflictFields) {
@@ -579,7 +575,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: ActionContext<E>,
   ): Promise<E> {
     requireFilter(where, this.meta.jsonFields);
-    const norm = this.toWriteData(data as Record<string, unknown>, 'update');
+    const norm = this.toWriteData(data as Record<string, unknown>);
     const payload = toUpdateData<E>(norm, this.meta);
     const pk = singlePk(where, this.idField);
 
@@ -625,7 +621,7 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     opts?: ActionContext<E>,
   ): Promise<BulkResult> {
     requireFilter(where, this.meta.jsonFields);
-    const norm = this.toWriteData(data as Record<string, unknown>, 'update');
+    const norm = this.toWriteData(data as Record<string, unknown>);
     const count = await this.em(opts?.tx, opts?.detached).nativeUpdate(
       this.entityClass,
       this.compileWhere(where, opts),
@@ -713,46 +709,36 @@ export class OrmRepository<E extends BaseRecord> extends AbstractRepository<E> {
     });
   }
 
-  async *streamKeyset(
-    where: WhereFilter<E> = {},
-    opts?: Omit<QueryOptions<E>, 'sort' | 'limit'> & { batchSize?: number },
-  ): AsyncGenerator<E[], void, unknown> {
-    const batchSize = posInt(opts?.batchSize, EXPORT_STREAM_BATCH_SIZE);
+  protected async fetchAfter(
+    where: WhereFilter<E>,
+    opts: Omit<QueryOptions<E>, 'sort' | 'limit'>,
+    cursor: unknown,
+    batchSize: number,
+  ): Promise<E[]> {
     const select =
-      opts?.select?.length && !opts.select.includes(this.idField)
+      opts.select?.length && !opts.select.includes(this.idField)
         ? [...opts.select, this.idField]
-        : opts?.select;
-    const em = this.em(opts?.tx);
-    let cursorVal: unknown;
-
-    while (true) {
-      const batchWhere =
-        cursorVal !== undefined
-          ? withScope(
-              where,
-              { [this.idField]: { $gt: cursorVal } } as WhereFilter<E>,
-              this.meta.jsonFields,
-            )
-          : where;
-      const streamOpts = this.queryOpts(undefined, {
-        ...opts,
-        ...(select && { select }),
-        sort: { [this.idField]: 'asc' } as QueryOptions<E>['sort'],
-        limit: batchSize,
-        lean: opts?.lean ?? true,
-      });
-      const rows = await em.find<E, never, '*', never>(
-        this.entityClass,
-        this.compileWhere(batchWhere, opts),
-        streamOpts,
-      );
-      if (!rows.length) break;
-      const batch = rows.map((row) => this.applyHidden(row));
-      yield batch;
-      const last = batch.at(-1);
-      if (!last || batch.length < batchSize) break;
-      cursorVal = readProp(last, this.idField);
-      if (cursorVal === undefined || cursorVal === null) break;
-    }
+        : opts.select;
+    const batchWhere =
+      cursor !== undefined
+        ? withScope(
+            where,
+            { [this.idField]: { $gt: cursor } } as WhereFilter<E>,
+            this.meta.jsonFields,
+          )
+        : where;
+    const streamOpts = this.queryOpts(undefined, {
+      ...opts,
+      ...(select && { select }),
+      sort: { [this.idField]: 'asc' } as QueryOptions<E>['sort'],
+      limit: batchSize,
+      lean: opts.lean ?? true,
+    });
+    const rows = await this.em(opts.tx).find<E, never, '*', never>(
+      this.entityClass,
+      this.compileWhere(batchWhere, opts),
+      streamOpts,
+    );
+    return rows.map((row) => this.applyHidden(row));
   }
 }

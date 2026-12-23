@@ -1,7 +1,6 @@
 import { BaseEntity } from '@/common/entity/base.entity';
-import { Role } from '@/common/constants';
+import { AuthProvider, Role } from '@/common/constants';
 import { EntityMeta, Field } from '@/infra/dto/field.decorator';
-import { AuthProvider } from '@/modules/auth/auth.types';
 
 @EntityMeta({ table: 'users', softDelete: true })
 export class User extends BaseEntity {

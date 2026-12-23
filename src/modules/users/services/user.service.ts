@@ -3,9 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { Role } from '@/common/constants';
 import { AppError } from '@/common/errors/app.error';
-import { cleanEmail, mapLimit } from '@/common/utils';
-import { DEFAULT_BCRYPT_ROUNDS, type AuthConfig } from '@/config/configuration';
-import { num } from '@/config/env';
+import { mapLimit } from '@/common/utils';
+import type { AuthConfig } from '@/config/configuration';
+import type { ImportContext } from '@/infra/exchange/service';
 import { withScope } from '@/infra/repositories/common/helpers';
 import {
   InjectRepository,
@@ -15,6 +15,7 @@ import {
 } from '@/infra/repositories/common/repository';
 import { BaseService } from '@/infra/services/base.service';
 import type { OAuthProfile } from '@/modules/auth/auth.types';
+import { SessionService } from '@/modules/auth/services/session.service';
 import type {
   CreateUserDto,
   ImportUserDto,
@@ -34,22 +35,20 @@ export class UserService extends BaseService<
   constructor(
     @InjectRepository(User) userRepo: UserRepository,
     private readonly config: ConfigService,
+    private readonly sessionService: SessionService,
   ) {
     super(userRepo);
   }
 
   private hash(raw: string): Promise<string> {
-    const rounds =
-      this.config.get<AuthConfig>('auth')?.bcryptRounds ??
-      DEFAULT_BCRYPT_ROUNDS;
-    return bcrypt.hash(raw, rounds);
+    const { bcryptRounds } = this.config.getOrThrow<AuthConfig>('auth');
+    return bcrypt.hash(raw, bcryptRounds);
   }
 
   async create(dto: CreateUserDto, ctx?: ActionContext<User>): Promise<User> {
     return super.create(
       {
         ...dto,
-        email: cleanEmail(dto.email),
         password: await this.hash(dto.password),
       },
       ctx,
@@ -63,7 +62,7 @@ export class UserService extends BaseService<
   private async updateArgs(
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
-  ): Promise<[UpdateUserDto, ActionContext<User> | undefined]> {
+  ): Promise<{ dto: UpdateUserDto; ctx?: ActionContext<User> }> {
     let nextCtx = ctx;
     if (dto.isActive !== undefined) {
       if (ctx?.user?.role !== Role.ADMIN) throw AppError.forbidden();
@@ -76,15 +75,30 @@ export class UserService extends BaseService<
       };
     }
 
+    const password = dto.password ? await this.hash(dto.password) : undefined;
     const nextDto: UpdateUserDto = {
       ...dto,
-      ...(dto.email ? { email: cleanEmail(dto.email) } : undefined),
-      ...(dto.password
-        ? { password: await this.hash(dto.password) }
-        : undefined),
+      ...(password !== undefined && { password }),
     };
 
-    return [nextDto, nextCtx];
+    return { dto: nextDto, ctx: nextCtx };
+  }
+
+  /**
+   * Đổi mật khẩu và hủy phiên cũ trong cùng transaction.
+   * Phiên đang thao tác được giữ lại để người tự đổi mật khẩu không bị đăng xuất.
+   */
+  private changePassword<T>(
+    ctx: ActionContext<User> | undefined,
+    update: (
+      ctx: ActionContext<User>,
+    ) => Promise<{ result: T; userIds: string[] }>,
+  ): Promise<T> {
+    return this.transactional(async (tx) => {
+      const { result, userIds } = await update({ ...ctx, tx });
+      await this.sessionService.revokeAll(userIds, ctx?.user?.sessionId, tx);
+      return result;
+    }, ctx?.tx);
   }
 
   async updateById(
@@ -92,7 +106,12 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateById(id, ...(await this.updateArgs(dto, ctx)));
+    const next = await this.updateArgs(dto, ctx);
+    if (!dto.password) return super.updateById(id, next.dto, next.ctx);
+    return this.changePassword(next.ctx, async (txCtx) => {
+      const result = await super.updateById(id, next.dto, txCtx);
+      return { result, userIds: [result.id] };
+    });
   }
 
   async updateOne(
@@ -100,7 +119,12 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    return super.updateOne(where, ...(await this.updateArgs(dto, ctx)));
+    const next = await this.updateArgs(dto, ctx);
+    if (!dto.password) return super.updateOne(where, next.dto, next.ctx);
+    return this.changePassword(next.ctx, async (txCtx) => {
+      const result = await super.updateOne(where, next.dto, txCtx);
+      return { result, userIds: [result.id] };
+    });
   }
 
   async updateMany(
@@ -108,7 +132,12 @@ export class UserService extends BaseService<
     dto: UpdateUserDto,
     ctx?: ActionContext<User>,
   ): Promise<BulkResult> {
-    return super.updateMany(where, ...(await this.updateArgs(dto, ctx)));
+    const next = await this.updateArgs(dto, ctx);
+    if (!dto.password) return super.updateMany(where, next.dto, next.ctx);
+    return this.changePassword(next.ctx, async (txCtx) => {
+      const userIds = await this.repo.updateManyIds(where, next.dto, txCtx);
+      return { result: { count: userIds.length }, userIds };
+    });
   }
 
   updateProfile(
@@ -142,7 +171,7 @@ export class UserService extends BaseService<
   ): Promise<User> {
     return this.repo.create(
       {
-        email: cleanEmail(email),
+        email,
         firstName: profile.firstName,
         lastName: profile.lastName,
         provider: profile.provider,
@@ -156,24 +185,53 @@ export class UserService extends BaseService<
 
   syncAvatar(
     userId: string,
-    avatar?: string,
+    avatar: string,
     ctx?: ActionContext<User>,
   ): Promise<User> {
-    if (avatar === undefined) {
-      return this.getById(userId, { tx: ctx?.tx, scope: ctx?.scope });
-    }
     return this.repo.updateById(userId, { avatar }, ctx);
   }
 
+  private static fromImport(this: void, ctx: ImportContext<User>): UserService {
+    if (!(ctx.service instanceof UserService)) {
+      throw new Error(
+        'UserService instance is required in ImportContext.service',
+      );
+    }
+    return ctx.service;
+  }
+
+  /** Mật khẩu trùng với hash đang lưu thì bỏ trống để không ghi lại và không hủy phiên. */
   static hashImportRows(
     this: void,
     rows: ImportUserDto[],
+    ctx: ImportContext<User>,
   ): Promise<Partial<User>[]> {
-    const rounds = num('BCRYPT_ROUNDS') ?? DEFAULT_BCRYPT_ROUNDS;
-    return mapLimit(rows, 8, async (row) => ({
-      ...row,
-      email: cleanEmail(row.email),
-      password: await bcrypt.hash(row.password, rounds),
-    }));
+    const userService = UserService.fromImport(ctx);
+    return mapLimit(rows, 8, async (row) => {
+      const current = ctx.existing.get(row.email)?.password;
+      const unchanged =
+        !!current &&
+        (await bcrypt.compare(row.password, current).catch(() => false));
+      return {
+        ...row,
+        password: unchanged ? undefined : await userService.hash(row.password),
+      };
+    });
+  }
+
+  static async revokeImportSessions(
+    this: void,
+    rows: Partial<User>[],
+    ctx: ImportContext<User>,
+  ): Promise<void> {
+    const userIds = rows.flatMap((row) => {
+      const user = row.password && ctx.existing.get(row.email ?? '');
+      return user ? [user.id] : [];
+    });
+    await UserService.fromImport(ctx).sessionService.revokeAll(
+      userIds,
+      ctx.user.sessionId,
+      ctx.tx,
+    );
   }
 }

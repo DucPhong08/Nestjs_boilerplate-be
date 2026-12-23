@@ -28,8 +28,8 @@ import {
   IsString,
   ValidateNested,
 } from 'class-validator';
-import { AuditAction, Role } from '@/common/constants';
-import { Auditable, Authorize, Public, ReqUser } from '@/common/decorators';
+import { AuditAction } from '@/common/constants';
+import { Access, Auditable, ReqUser } from '@/common/decorators';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import type { ColumnDef } from '@/infra/excel/workbook';
@@ -134,39 +134,154 @@ function okEnvelope(
   });
 }
 
+interface RouteSpec {
+  decorators: MethodDecorator[];
+  paramTypes?: unknown[];
+}
+
+interface RouteSpecCtx {
+  CreateDto: Type<unknown>;
+  UpdateDto: Type<unknown>;
+  BulkUpdateDto: Type<unknown>;
+  ref: Record<string, unknown>;
+  filterDoc: MethodDecorator[];
+  okEntity: MethodDecorator;
+}
+
+const NOT_FOUND_RES = ApiResponse({ status: HttpStatus.NOT_FOUND });
+const NO_CONTENT: MethodDecorator[] = [
+  HttpCode(HttpStatus.NO_CONTENT),
+  ApiResponse({ status: HttpStatus.NO_CONTENT }),
+];
+const OK_COUNT = okEnvelope(COUNT_SCHEMA);
+const AUDIT_CREATE = Auditable({ action: AuditAction.CREATE });
+const AUDIT_UPDATE = Auditable({ action: AuditAction.UPDATE });
+const AUDIT_DELETE = Auditable({ action: AuditAction.DELETE });
+
+const ROUTE_SPECS: Record<RouteName, (s: RouteSpecCtx) => RouteSpec> = {
+  getPage: (s) => ({
+    decorators: [
+      Get(),
+      ...s.filterDoc,
+      okEnvelope({
+        type: 'object',
+        required: ['data', 'total', 'page', 'limit', 'totalPages'],
+        properties: {
+          data: { type: 'array', items: s.ref },
+          total: { type: 'integer' },
+          page: { type: 'integer' },
+          limit: { type: 'integer' },
+          totalPages: { type: 'integer' },
+        },
+      }),
+    ],
+  }),
+  getMany: (s) => ({
+    decorators: [
+      Get('many'),
+      ...s.filterDoc,
+      okEnvelope({ type: 'array', items: s.ref }),
+    ],
+  }),
+  getOne: (s) => ({
+    decorators: [Get('one'), ...s.filterDoc, s.okEntity, NOT_FOUND_RES],
+  }),
+  getById: (s) => ({
+    decorators: [Get(':id'), s.okEntity, NOT_FOUND_RES],
+  }),
+  create: (s) => ({
+    paramTypes: [Object, s.CreateDto],
+    decorators: [
+      Post(),
+      AUDIT_CREATE,
+      ApiBody({ type: s.CreateDto }),
+      okEnvelope(s.ref, HttpStatus.CREATED),
+    ],
+  }),
+  updateOne: (s) => ({
+    paramTypes: [Object, Object, s.UpdateDto],
+    decorators: [
+      Put('one'),
+      AUDIT_UPDATE,
+      ...s.filterDoc,
+      ApiBody({ type: s.UpdateDto }),
+      s.okEntity,
+    ],
+  }),
+  updateMany: (s) => ({
+    paramTypes: [Object, s.BulkUpdateDto],
+    decorators: [
+      Put('bulk'),
+      AUDIT_UPDATE,
+      ApiBody({ type: s.BulkUpdateDto }),
+      OK_COUNT,
+    ],
+  }),
+  deleteOne: (s) => ({
+    decorators: [Delete('one'), AUDIT_DELETE, ...s.filterDoc, ...NO_CONTENT],
+  }),
+  deleteMany: () => ({
+    decorators: [
+      Delete('bulk'),
+      AUDIT_DELETE,
+      ApiBody({ type: DeleteManyDto }),
+      OK_COUNT,
+    ],
+  }),
+  restore: (s) => ({
+    decorators: [
+      Post(':id/restore'),
+      HttpCode(HttpStatus.OK),
+      AUDIT_UPDATE,
+      s.okEntity,
+    ],
+  }),
+  updateById: (s) => ({
+    paramTypes: [Object, String, s.UpdateDto],
+    decorators: [
+      Put(':id'),
+      AUDIT_UPDATE,
+      ApiBody({ type: s.UpdateDto }),
+      s.okEntity,
+      NOT_FOUND_RES,
+    ],
+  }),
+  deleteById: () => ({
+    decorators: [Delete(':id'), AUDIT_DELETE, ...NO_CONTENT, NOT_FOUND_RES],
+  }),
+};
+
+function isRouteEnabled<E extends BaseRecord>(
+  route: RouteName,
+  config: Pick<BaseControllerConfig<E>, 'softDelete' | 'routes'>,
+): boolean {
+  if (route === 'restore' && !config.softDelete) return false;
+  if (config.routes?.only) return config.routes.only.includes(route);
+  if (config.routes?.except?.includes(route)) return false;
+  if (
+    OPT_IN_ONE.has(route) &&
+    !config.routes?.include?.includes(route as OptInOneRoute)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function routeAccess(
+  route: RouteName,
+  access?: AccessPolicy,
+): AccessPolicy['read'] {
+  if (route === 'restore') return access?.restore;
+  if (READ_SET.has(route)) return access?.read;
+  return access?.write;
+}
+
 function BaseRoute<E extends BaseRecord>(
   route: RouteName,
   config: Pick<BaseControllerConfig<E>, 'softDelete' | 'routes' | 'access'>,
   ctx: RouteWireContext<E>,
 ): MethodDecorator {
-  if (route === 'restore' && !config.softDelete) return applyDecorators();
-  if (config.routes?.only) {
-    if (!config.routes.only.includes(route)) return applyDecorators();
-  } else if (
-    config.routes?.except?.includes(route) ||
-    (OPT_IN_ONE.has(route) &&
-      !config.routes?.include?.includes(route as OptInOneRoute))
-  ) {
-    return applyDecorators();
-  }
-
-  let policy: 'public' | Role[];
-  if (route === 'restore') {
-    policy = config.access?.restore?.length
-      ? [...config.access.restore]
-      : [Role.ADMIN];
-  } else if (READ_SET.has(route)) {
-    policy =
-      config.access?.read === 'public'
-        ? 'public'
-        : config.access?.read?.length
-          ? [...config.access.read]
-          : [Role.ADMIN];
-  } else {
-    policy = config.access?.write?.length
-      ? [...config.access.write]
-      : [Role.ADMIN];
-  }
+  if (!isRouteEnabled(route, config)) return applyDecorators();
 
   const ref = { $ref: getSchemaPath(ctx.entity) };
   const filterDoc = ctx.ConditionDto
@@ -180,114 +295,17 @@ function BaseRoute<E extends BaseRecord>(
         }),
       ]
     : [];
-  const notFound = ApiResponse({ status: HttpStatus.NOT_FOUND });
-  const noContent = [
-    HttpCode(HttpStatus.NO_CONTENT),
-    ApiResponse({ status: HttpStatus.NO_CONTENT }),
-  ];
-  const okEntity = okEnvelope(ref);
-  const okCount = okEnvelope(COUNT_SCHEMA);
-  const aCreate = Auditable({ action: AuditAction.CREATE });
-  const aUpdate = Auditable({ action: AuditAction.UPDATE });
-  const aDelete = Auditable({ action: AuditAction.DELETE });
+  const { decorators, paramTypes } = ROUTE_SPECS[route]({
+    CreateDto: ctx.CreateDto,
+    UpdateDto: ctx.UpdateDto,
+    BulkUpdateDto: ctx.BulkUpdateDto,
+    ref,
+    filterDoc,
+    okEntity: okEnvelope(ref),
+  });
 
-  let decorators: MethodDecorator[];
-  let paramTypes: unknown[] | undefined;
-
-  switch (route) {
-    case 'getPage':
-      decorators = [
-        Get(),
-        ...filterDoc,
-        okEnvelope({
-          type: 'object',
-          required: ['data', 'total', 'page', 'limit', 'totalPages'],
-          properties: {
-            data: { type: 'array', items: ref },
-            total: { type: 'integer' },
-            page: { type: 'integer' },
-            limit: { type: 'integer' },
-            totalPages: { type: 'integer' },
-          },
-        }),
-      ];
-      break;
-    case 'getMany':
-      decorators = [
-        Get('many'),
-        ...filterDoc,
-        okEnvelope({ type: 'array', items: ref }),
-      ];
-      break;
-    case 'getOne':
-      decorators = [Get('one'), ...filterDoc, okEntity, notFound];
-      break;
-    case 'getById':
-      decorators = [Get(':id'), okEntity, notFound];
-      break;
-    case 'create':
-      paramTypes = [Object, ctx.CreateDto];
-      decorators = [
-        Post(),
-        aCreate,
-        ApiBody({ type: ctx.CreateDto }),
-        okEnvelope(ref, HttpStatus.CREATED),
-      ];
-      break;
-    case 'updateOne':
-      paramTypes = [Object, Object, ctx.UpdateDto];
-      decorators = [
-        Put('one'),
-        aUpdate,
-        ...filterDoc,
-        ApiBody({ type: ctx.UpdateDto }),
-        okEntity,
-      ];
-      break;
-    case 'updateMany':
-      paramTypes = [Object, ctx.BulkUpdateDto];
-      decorators = [
-        Put('bulk'),
-        aUpdate,
-        ApiBody({ type: ctx.BulkUpdateDto }),
-        okCount,
-      ];
-      break;
-    case 'deleteOne':
-      decorators = [Delete('one'), aDelete, ...filterDoc, ...noContent];
-      break;
-    case 'deleteMany':
-      decorators = [
-        Delete('bulk'),
-        aDelete,
-        ApiBody({ type: DeleteManyDto }),
-        okCount,
-      ];
-      break;
-    case 'restore':
-      decorators = [
-        Post(':id/restore'),
-        HttpCode(HttpStatus.OK),
-        aUpdate,
-        okEntity,
-      ];
-      break;
-    case 'updateById':
-      paramTypes = [Object, String, ctx.UpdateDto];
-      decorators = [
-        Put(':id'),
-        aUpdate,
-        ApiBody({ type: ctx.UpdateDto }),
-        okEntity,
-        notFound,
-      ];
-      break;
-    case 'deleteById':
-      decorators = [Delete(':id'), aDelete, ...noContent, notFound];
-      break;
-  }
-
-  const authDec = policy === 'public' ? Public() : Authorize(...policy);
+  const authDec = Access(routeAccess(route, config.access));
+  // Ghi đè design:paramtypes thủ công vì ValidationPipe cần kiểu DTO sinh động lúc runtime thay cho generic C/U.
   const paramDec: MethodDecorator = (target, key) => {
     if (paramTypes) {
       Reflect.defineMetadata('design:paramtypes', paramTypes, target, key);

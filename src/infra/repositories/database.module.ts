@@ -1,13 +1,12 @@
 import { type DynamicModule, Global, Module } from '@nestjs/common';
-import { bool } from '@/config/env';
 import {
+  getRepoDriver,
   hasMongoContext,
   REPO_DRIVERS,
-  REPO_MODULE_CONFIG,
-  getRepoDriver,
   type RepoDriver,
-  type RepoModuleConfig,
-} from './common/repository';
+} from '@/config/database';
+import { bool } from '@/config/env';
+import { REPO_MODULE_CONFIG, type RepoModuleConfig } from './common/repository';
 import { OrmModule } from './mikro-orm/orm.module';
 import { PostgresModule } from './postgres/postgres.module';
 

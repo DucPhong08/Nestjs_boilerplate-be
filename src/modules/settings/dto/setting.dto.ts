@@ -1,5 +1,6 @@
+import type { Type as NestType } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { plainToInstance, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDate,
@@ -7,7 +8,10 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  validate,
 } from 'class-validator';
+import { AppError } from '@/common/errors/app.error';
+import { flattenErrors } from '@/common/utils';
 
 export class GeneralInfo {
   @ApiProperty({ description: 'Tên ứng dụng' })
@@ -109,3 +113,23 @@ export const SettingKey = {
   MAINTENANCE_SETTINGS: 'MAINTENANCE_SETTINGS',
   GENERAL_INFO: 'GENERAL_INFO',
 } as const satisfies { readonly [K in SettingKey]: K };
+
+export async function validateSetting<K extends SettingKey>(
+  key: K,
+  value: Record<string, unknown>,
+): Promise<SettingValue<K>> {
+  const ValueClass: NestType<object> = SETTING_SCHEMA[key];
+  const instance = plainToInstance(ValueClass, value);
+  const errors = await validate(instance, {
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    stopAtFirstError: true,
+  });
+  if (errors.length > 0) {
+    throw AppError.badRequest(
+      'error-setting-invalid',
+      flattenErrors(errors, { mapWhitelistCode: true }),
+    );
+  }
+  return instance as SettingValue<K>;
+}

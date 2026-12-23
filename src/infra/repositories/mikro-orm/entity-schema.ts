@@ -3,7 +3,11 @@ import type { Type } from '@nestjs/common';
 import { EntitySchema, raw } from '@mikro-orm/core';
 import { AppError } from '@/common/errors/app.error';
 import { isPlainObject } from '@/common/utils';
-import { getEntityProps, getEntityMeta } from '@/infra/dto/field.decorator';
+import {
+  getEntityProps,
+  getEntityMeta,
+  type EntityPropMeta,
+} from '@/infra/dto/field.decorator';
 import { classifyProperty, type PropScalarKind } from '@/infra/dto/mapper';
 import { camelToSnake } from '../common/helpers';
 
@@ -42,10 +46,7 @@ export function assertSafeFieldKey(field: string): void {
   }
 }
 
-export function likePatternToRegex(
-  pattern: string,
-  caseInsensitive: boolean,
-): RegExp {
+function likePatternToRegex(pattern: string, caseInsensitive: boolean): RegExp {
   const segments: string[] = [];
   let current = '';
 
@@ -84,6 +85,88 @@ export function likePatternToRegex(
   }
   body += `.*${segments.at(-1)!}`;
   return new RegExp(`^${body}$`, flags);
+}
+
+const SIMPLE_ORM_TYPES: Partial<Record<PropScalarKind, string>> = {
+  json: 'json',
+  boolean: 'boolean',
+  date: 'datetime',
+  array: 'array',
+};
+
+function resolveNumberOrmType(prop: EntityPropMeta, rawType: string): string {
+  if (rawType === 'smallint' || rawType === 'bigint' || rawType === 'double') {
+    return rawType;
+  }
+  if (rawType === 'float' || rawType === 'real') return 'float';
+  if (
+    rawType === 'decimal' ||
+    rawType === 'numeric' ||
+    typeof prop.precision === 'number' ||
+    typeof prop.scale === 'number'
+  ) {
+    return 'decimal';
+  }
+  if (
+    rawType !== 'integer' &&
+    typeof prop.default === 'number' &&
+    !Number.isInteger(prop.default)
+  ) {
+    return 'double';
+  }
+  return 'integer';
+}
+
+function resolveOrmType(
+  kind: PropScalarKind,
+  prop: EntityPropMeta,
+  rawType: string,
+): string {
+  const mapped = SIMPLE_ORM_TYPES[kind];
+  if (mapped) return mapped;
+  if (kind === 'number') return resolveNumberOrmType(prop, rawType);
+  return rawType === 'text' ? 'text' : 'string';
+}
+
+function toMikroProp(
+  field: string,
+  prop: EntityPropMeta,
+  kind: PropScalarKind,
+  isMongo: boolean,
+): { fieldName: string; propOpts: Record<string, unknown>; ormType: string } {
+  const fieldName = prop.column ?? (isMongo ? field : camelToSnake(field));
+  const rawType = typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
+  const colType =
+    prop.columnType ??
+    (rawType === 'numeric'
+      ? typeof prop.precision === 'number' && typeof prop.scale === 'number'
+        ? `numeric(${prop.precision},${prop.scale})`
+        : 'numeric'
+      : rawType === 'real' || rawType === 'jsonb' || rawType === 'timestamptz'
+        ? rawType
+        : undefined);
+  const nullable =
+    prop.nullable ?? (isMongo && prop.optional ? true : undefined);
+
+  const propOpts: Record<string, unknown> = {
+    fieldName,
+    ...(colType && { columnType: colType }),
+    ...(nullable !== undefined && { nullable }),
+    ...(prop.default !== undefined && { default: prop.default }),
+    ...(typeof prop.length === 'number' && { length: prop.length }),
+    ...(typeof prop.precision === 'number' && { precision: prop.precision }),
+    ...(typeof prop.scale === 'number' && { scale: prop.scale }),
+    ...(prop.unique !== undefined && { unique: prop.unique }),
+    ...(prop.index !== undefined && { index: prop.index }),
+    ...(prop.hidden && { hidden: true }),
+    ...(prop.select === false && { lazy: true }),
+  };
+
+  return {
+    fieldName,
+    propOpts,
+    ormType: resolveOrmType(kind, prop, rawType),
+  };
 }
 
 export function toEntitySchema<E = unknown>(
@@ -142,6 +225,7 @@ export function toEntitySchema<E = unknown>(
       field,
     );
     const kind: PropScalarKind = classifyProperty(designType, prop);
+    const { propOpts, ormType } = toMikroProp(field, prop, kind, isMongo);
     const fieldName =
       isPrimary && isMongo
         ? '_id'
@@ -149,37 +233,12 @@ export function toEntitySchema<E = unknown>(
           ? (meta.softDeleteColumn ??
             prop.column ??
             (isMongo ? 'deletedAt' : 'deleted_at'))
-          : (prop.column ?? (isMongo ? field : camelToSnake(field)));
-
-    const rawType =
-      typeof prop.type === 'string' ? prop.type.toLowerCase() : '';
-    const colType =
-      prop.columnType ??
-      (rawType === 'numeric'
-        ? typeof prop.precision === 'number' && typeof prop.scale === 'number'
-          ? `numeric(${prop.precision},${prop.scale})`
-          : 'numeric'
-        : rawType === 'real' || rawType === 'jsonb' || rawType === 'timestamptz'
-          ? rawType
-          : undefined);
-    const nullable =
-      prop.nullable ?? (isMongo && prop.optional ? true : undefined);
-
-    const propOpts: Record<string, unknown> = {
-      fieldName,
-      ...(colType && { columnType: colType }),
-      ...(nullable !== undefined && { nullable }),
-      ...(prop.default !== undefined && { default: prop.default }),
-      ...(typeof prop.length === 'number' && { length: prop.length }),
-      ...(typeof prop.precision === 'number' && { precision: prop.precision }),
-      ...(typeof prop.scale === 'number' && { scale: prop.scale }),
-      ...(prop.unique !== undefined && { unique: prop.unique }),
-      ...(prop.index !== undefined && { index: prop.index }),
-      ...(prop.hidden && { hidden: true }),
-      ...(prop.select === false && { lazy: true }),
-      ...(field === 'updatedAt' &&
-        autoUpdatedAt && { onUpdate: () => new Date() }),
-    };
+          : (propOpts.fieldName as string);
+    propOpts.fieldName = fieldName;
+    if (field === 'updatedAt' && autoUpdatedAt) {
+      const onUpdate = () => new Date();
+      propOpts.onUpdate = onUpdate;
+    }
 
     const targetEntity = prop.target?.();
     if (kind === 'fk' && targetEntity) {
@@ -201,51 +260,6 @@ export function toEntitySchema<E = unknown>(
         items: prop.items as never,
       });
       return;
-    }
-
-    let ormType = 'string';
-    switch (kind) {
-      case 'json':
-        ormType = 'json';
-        break;
-      case 'boolean':
-        ormType = 'boolean';
-        break;
-      case 'date':
-        ormType = 'datetime';
-        break;
-      case 'array':
-        ormType = 'array';
-        break;
-      case 'number':
-        if (
-          rawType === 'smallint' ||
-          rawType === 'bigint' ||
-          rawType === 'double'
-        ) {
-          ormType = rawType;
-        } else if (rawType === 'float' || rawType === 'real') {
-          ormType = 'float';
-        } else if (
-          rawType === 'decimal' ||
-          rawType === 'numeric' ||
-          typeof prop.precision === 'number' ||
-          typeof prop.scale === 'number'
-        ) {
-          ormType = 'decimal';
-        } else if (
-          rawType !== 'integer' &&
-          typeof prop.default === 'number' &&
-          !Number.isInteger(prop.default)
-        ) {
-          ormType = 'double';
-        } else {
-          ormType = 'integer';
-        }
-        break;
-      default:
-        ormType = rawType === 'text' ? 'text' : 'string';
-        break;
     }
 
     if (isPrimary) schema.addPrimaryKey(field as never, ormType, propOpts);

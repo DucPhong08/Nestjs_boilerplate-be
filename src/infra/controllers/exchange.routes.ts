@@ -15,8 +15,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiConsumes, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsArray, IsIn, IsOptional } from 'class-validator';
 import type { Response } from 'express';
-import { AuditAction, Role } from '@/common/constants';
-import { Auditable, Authorize, Public, ReqUser } from '@/common/decorators';
+import { AuditAction } from '@/common/constants';
+import { Access, Auditable, ReqUser } from '@/common/decorators';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
 import { SetTimeout } from '@/common/interceptors/timeout.interceptor';
@@ -42,6 +42,7 @@ import {
 } from '@/infra/exchange/service';
 import {
   applyScope,
+  type AccessPolicy,
   type ParsedQueryInput,
   type RequestQueryPipe,
 } from '@/infra/query/query.pipe';
@@ -119,6 +120,16 @@ function sendWorkbook(res: Response, fileName: string, buf: Buffer): void {
   res.end(buf);
 }
 
+function exchangeAccess(
+  isExport: boolean,
+  access?: AccessPolicy,
+): AccessPolicy['read'] {
+  if (!isExport) return access?.import?.length ? access.import : access?.write;
+  const exportAccess = access?.export;
+  if (exportAccess === 'public' || exportAccess?.length) return exportAccess;
+  return access?.read;
+}
+
 function ExchangeRoute<E extends BaseRecord>(
   route: ExchangeRouteName,
   config: Pick<BaseControllerConfig<E>, 'access' | 'export'> & {
@@ -132,22 +143,7 @@ function ExchangeRoute<E extends BaseRecord>(
     : Boolean(importConfig(config.import) && config.dto?.import);
   if (!enabled) return applyDecorators();
 
-  const policy = isExport
-    ? config.access?.export === 'public'
-      ? 'public'
-      : config.access?.export?.length
-        ? [...config.access.export]
-        : config.access?.read === 'public'
-          ? 'public'
-          : config.access?.read?.length
-            ? [...config.access.read]
-            : [Role.ADMIN]
-    : config.access?.import?.length
-      ? [...config.access.import]
-      : config.access?.write?.length
-        ? [...config.access.write]
-        : [Role.ADMIN];
-  const authDec = policy === 'public' ? Public() : Authorize(...policy);
+  const authDec = Access(exchangeAccess(isExport, config.access));
 
   const longTimeout = SetTimeout(120_000);
   const specs: Record<ExchangeRouteName, MethodDecorator[]> = {
@@ -238,7 +234,7 @@ export function addExchangeRoutes<
       @Query() query: ImportQueryDto,
     ): Promise<ImportCommitResult> {
       const payload = toImportPayload(file, body, query);
-      return commitImport(payload, exchangeCfg, this.service.repo, user);
+      return commitImport(payload, exchangeCfg, this.service, user);
     }
 
     @ExchangeRoute('exportXlsx', config)

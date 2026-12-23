@@ -1,7 +1,7 @@
 import { Exclude } from 'class-transformer';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { isPlainObject, readProp } from '@/common/utils';
+import { isPlainObject, posInt, readProp } from '@/common/utils';
 import {
   DEFAULT_LIMIT,
   DEFAULT_PAGE,
@@ -181,12 +181,6 @@ export function withScope<E extends object>(
   return !hasAnyKey || !where
     ? scope
     : ({ $and: [where, scope] } as WhereFilter<E>);
-}
-
-export function posInt(raw: number | undefined, fallback: number): number {
-  return raw === undefined || !Number.isFinite(raw)
-    ? fallback
-    : Math.max(1, Math.trunc(raw));
 }
 
 export function paginate(opts?: { page?: number; limit?: number }): {

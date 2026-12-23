@@ -11,6 +11,10 @@ export type LogActionData = Omit<
   action: string;
 };
 
+export type AuditLogJobPayload = {
+  log: LogActionData;
+};
+
 export class AuditLogConditionDto extends OmitConditionDto(AuditLog) {}
 
 export class CleanupAuditLogQueryDto {

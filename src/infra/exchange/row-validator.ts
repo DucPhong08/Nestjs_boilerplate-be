@@ -5,6 +5,7 @@ import type { BaseRecord } from '@/common/entity/base.entity';
 import { flattenErrors, readProp, stripUndefined } from '@/common/utils';
 import {
   cellToText,
+  type ColumnType,
   type RawSheetRow,
   type ResolvedColumn,
 } from '@/infra/excel/workbook';
@@ -51,12 +52,109 @@ export function formatKeyDisplay(
   };
 }
 
-export function validateRows<C extends object>(
-  rawRows: RawSheetRow[],
-  cols: ResolvedColumn[],
-  keyCols: ResolvedColumn[],
-  CreateDto?: Type<C>,
-): ImportRow<C>[] {
+type EnumLookups = ReadonlyMap<string, ReadonlyMap<string, string>>;
+type CellParseResult = { value: unknown } | { issue: RowIssue };
+type CellParser = (
+  val: unknown,
+  col: ResolvedColumn,
+  lookups: EnumLookups,
+) => CellParseResult;
+
+const DMY_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
+const ISO_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+function parseExcelDate(val: unknown): Date | null {
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
+  if (typeof val === 'number' && Number.isFinite(val) && val > 1) {
+    const d = new Date(Math.round((val - 25569) * 86_400_000));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof val !== 'string') return null;
+  const text = val.trim();
+  const dmy = DMY_RE.exec(text);
+  const iso = ISO_DATE_RE.exec(text);
+  if (!dmy && !iso) return null;
+  const year = dmy ? Number(dmy[3]) : Number(iso![1]);
+  const month = dmy ? Number(dmy[2]) : Number(iso![2]);
+  const day = dmy ? Number(dmy[1]) : Number(iso![3]);
+  const cal = new Date(Date.UTC(year, month - 1, day));
+  const validCal =
+    cal.getUTCFullYear() === year &&
+    cal.getUTCMonth() === month - 1 &&
+    cal.getUTCDate() === day;
+  if (!validCal) return null;
+  const candidate = dmy ? cal : new Date(text);
+  return Number.isNaN(candidate.getTime()) ? null : candidate;
+}
+
+const CELL_PARSERS: Record<ColumnType, CellParser> = {
+  email: (val) => ({
+    value: cellToText(val).normalize('NFC').trim().toLowerCase(),
+  }),
+  string: (val) => ({
+    value: cellToText(val).normalize('NFC').trim(),
+  }),
+  number: (val, col) => {
+    const n =
+      typeof val === 'number'
+        ? val
+        : Number(cellToText(val).replace(/,/g, '').trim());
+    if (!Number.isFinite(n)) {
+      return {
+        issue: {
+          field: col.field,
+          code: 'INVALID_NUMBER',
+          message: `${col.label} phải là số hợp lệ`,
+        },
+      };
+    }
+    return { value: n };
+  },
+  boolean: (val, col) => {
+    if (typeof val === 'boolean') return { value: val };
+    const token = cellToText(val).normalize('NFC').trim().toLowerCase();
+    if (TRUE_TOKENS.has(token)) return { value: true };
+    if (FALSE_TOKENS.has(token)) return { value: false };
+    return {
+      issue: {
+        field: col.field,
+        code: 'INVALID_BOOLEAN',
+        message: `${col.label} không hợp lệ (chấp nhận Có/Không, true/false, 1/0)`,
+      },
+    };
+  },
+  date: (val, col) => {
+    const parsed = parseExcelDate(val);
+    if (!parsed) {
+      return {
+        issue: {
+          field: col.field,
+          code: 'INVALID_DATE',
+          message: `${col.label} không đúng định dạng ngày hợp lệ (dd/MM/yyyy)`,
+        },
+      };
+    }
+    return { value: parsed };
+  },
+  enum: (val, col, lookups) => {
+    const enumMap = lookups.get(col.field);
+    const token = cellToText(val).normalize('NFC').trim().toLowerCase();
+    const resolved = enumMap ? enumMap.get(token) : cellToText(val).trim();
+    if (!resolved) {
+      return {
+        issue: {
+          field: col.field,
+          code: 'INVALID_ENUM',
+          message: `${col.label} không thuộc danh sách giá trị cho phép`,
+        },
+      };
+    }
+    return { value: resolved };
+  },
+};
+
+function enumLookups(cols: readonly ResolvedColumn[]): EnumLookups {
   const lookups = new Map<string, Map<string, string>>();
   for (const col of cols) {
     if (col.type !== 'enum' || !col.enumLabels) continue;
@@ -67,143 +165,53 @@ export function validateRows<C extends object>(
     }
     lookups.set(col.field, map);
   }
+  return lookups;
+}
 
+function parseRowCells(
+  raw: Record<string, unknown>,
+  cols: readonly ResolvedColumn[],
+  lookups: EnumLookups,
+): { normalized: Record<string, unknown>; errors: RowIssue[] } {
+  const normalized: Record<string, unknown> = {};
+  const errors: RowIssue[] = [];
+
+  for (const col of cols) {
+    const val = raw[col.field];
+    const empty =
+      val === undefined ||
+      val === null ||
+      (typeof val === 'string' && !val.trim());
+    if (empty) {
+      if (col.required) {
+        errors.push({
+          field: col.field,
+          code: 'REQUIRED',
+          message: `${col.label} là bắt buộc`,
+        });
+      }
+      continue;
+    }
+    const parsed = CELL_PARSERS[col.type](val, col, lookups);
+    if ('issue' in parsed) errors.push(parsed.issue);
+    else normalized[col.field] = parsed.value;
+  }
+
+  return { normalized, errors };
+}
+
+export function validateRows<C extends object>(
+  rawRows: RawSheetRow[],
+  cols: ResolvedColumn[],
+  keyCols: ResolvedColumn[],
+  CreateDto?: Type<C>,
+): ImportRow<C>[] {
+  const lookups = enumLookups(cols);
   const seenKeys = new Map<string, number>();
   const rows: ImportRow<C>[] = [];
 
   for (const { rowNumber, raw } of rawRows) {
-    const normalized: Record<string, unknown> = {};
-    const errors: RowIssue[] = [];
-
-    cols.forEach((col) => {
-      const val = raw[col.field];
-      const empty =
-        val === undefined ||
-        val === null ||
-        (typeof val === 'string' && !val.trim());
-      if (empty) {
-        if (col.required) {
-          errors.push({
-            field: col.field,
-            code: 'REQUIRED',
-            message: `${col.label} là bắt buộc`,
-          });
-        }
-        return;
-      }
-
-      switch (col.type) {
-        case 'email':
-          normalized[col.field] = cellToText(val)
-            .normalize('NFC')
-            .trim()
-            .toLowerCase();
-          return;
-        case 'string':
-          normalized[col.field] = cellToText(val).normalize('NFC').trim();
-          return;
-        case 'number': {
-          const n =
-            typeof val === 'number'
-              ? val
-              : Number(cellToText(val).replace(/,/g, '').trim());
-          if (!Number.isFinite(n)) {
-            errors.push({
-              field: col.field,
-              code: 'INVALID_NUMBER',
-              message: `${col.label} phải là số hợp lệ`,
-            });
-            return;
-          }
-          normalized[col.field] = n;
-          return;
-        }
-        case 'boolean': {
-          if (typeof val === 'boolean') {
-            normalized[col.field] = val;
-            return;
-          }
-          const token = cellToText(val).normalize('NFC').trim().toLowerCase();
-          if (TRUE_TOKENS.has(token)) {
-            normalized[col.field] = true;
-            return;
-          }
-          if (FALSE_TOKENS.has(token)) {
-            normalized[col.field] = false;
-            return;
-          }
-          errors.push({
-            field: col.field,
-            code: 'INVALID_BOOLEAN',
-            message: `${col.label} không hợp lệ (chấp nhận Có/Không, true/false, 1/0)`,
-          });
-          return;
-        }
-        case 'date': {
-          let parsed: Date | null = null;
-          if (val instanceof Date) {
-            parsed = Number.isNaN(val.getTime()) ? null : val;
-          } else if (
-            typeof val === 'number' &&
-            Number.isFinite(val) &&
-            val > 1
-          ) {
-            const d = new Date(Math.round((val - 25569) * 86_400_000));
-            parsed = Number.isNaN(d.getTime()) ? null : d;
-          } else if (typeof val === 'string') {
-            const text = val.trim();
-            const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
-            const iso =
-              /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
-                text,
-              );
-            const year = dmy ? Number(dmy[3]) : iso ? Number(iso[1]) : 0;
-            const month = dmy ? Number(dmy[2]) : iso ? Number(iso[2]) : 0;
-            const day = dmy ? Number(dmy[1]) : iso ? Number(iso[3]) : 0;
-            const cal =
-              dmy || iso ? new Date(Date.UTC(year, month - 1, day)) : null;
-            const validCal = Boolean(
-              cal &&
-              cal.getUTCFullYear() === year &&
-              cal.getUTCMonth() === month - 1 &&
-              cal.getUTCDate() === day,
-            );
-            const candidate = validCal ? (dmy ? cal : new Date(text)) : null;
-            parsed =
-              candidate && !Number.isNaN(candidate.getTime())
-                ? candidate
-                : null;
-          }
-          if (!parsed) {
-            errors.push({
-              field: col.field,
-              code: 'INVALID_DATE',
-              message: `${col.label} không đúng định dạng ngày hợp lệ (dd/MM/yyyy)`,
-            });
-            return;
-          }
-          normalized[col.field] = parsed;
-          return;
-        }
-        case 'enum': {
-          const enumMap = lookups.get(col.field);
-          const token = cellToText(val).normalize('NFC').trim().toLowerCase();
-          const resolved = enumMap
-            ? enumMap.get(token)
-            : cellToText(val).trim();
-          if (!resolved) {
-            errors.push({
-              field: col.field,
-              code: 'INVALID_ENUM',
-              message: `${col.label} không thuộc danh sách giá trị cho phép`,
-            });
-            return;
-          }
-          normalized[col.field] = resolved;
-          return;
-        }
-      }
-    });
+    const { normalized, errors } = parseRowCells(raw, cols, lookups);
 
     let dtoInstance = normalized as C;
     if (!errors.length && CreateDto) {

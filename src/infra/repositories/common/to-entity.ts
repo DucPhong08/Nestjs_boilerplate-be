@@ -227,11 +227,3 @@ export function toEntity<E extends object>(
     plan.hiddenFields.size > 0 ? hideFields(out, plan.hiddenFields) : out
   ) as E;
 }
-
-export function toEntities<E extends object>(
-  rows: readonly Record<string, unknown>[],
-  EntityClass: Type<E>,
-  prefixOrOpts?: string | ToEntityOptions,
-): E[] {
-  return rows.map((row) => toEntity(row, EntityClass, prefixOrOpts));
-}

@@ -16,8 +16,9 @@ import {
   Strategy as GooglePassportStrategy,
 } from 'passport-google-oauth20';
 import { Observable } from 'rxjs';
+import { AuthProvider } from '@/common/constants';
 import { AppError } from '@/common/errors/app.error';
-import { AuthProvider, type OAuthProfile } from '../auth.types';
+import type { OAuthProfile } from '../auth.types';
 
 function toOAuthProfile(
   provider: AuthProvider,
@@ -52,7 +53,10 @@ export class GoogleStrategy extends PassportStrategy(
     _refreshToken: string,
     profile: GoogleProfile,
   ): OAuthProfile {
-    return toOAuthProfile(AuthProvider.GOOGLE, profile);
+    return {
+      ...toOAuthProfile(AuthProvider.GOOGLE, profile),
+      emailVerified: profile.emails?.[0]?.verified === true,
+    };
   }
 }
 

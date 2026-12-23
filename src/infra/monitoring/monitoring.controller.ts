@@ -8,10 +8,7 @@ import {
   DB_ORMS,
   ORM_CONTEXT_NAMES,
 } from '@/infra/repositories/common/repository';
-import {
-  PG_POOLS,
-  type PgPool,
-} from '@/infra/repositories/postgres/postgres.module';
+import { PG_POOLS, type PgPool } from '@/infra/repositories/postgres/pool';
 
 interface OrmConnHandle {
   em: {

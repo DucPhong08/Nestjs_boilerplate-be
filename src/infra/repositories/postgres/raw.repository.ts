@@ -1,11 +1,10 @@
 import type { Type } from '@nestjs/common';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { AppError } from '@/common/errors/app.error';
-import { readProp } from '@/common/utils';
+import { posInt } from '@/common/utils';
 import {
   pageResult,
   paginate,
-  posInt,
   requireFilter,
   rowsToMap,
   withScope,
@@ -13,7 +12,6 @@ import {
 import {
   AbstractRepository,
   DEFAULT_MANY_LIMIT,
-  EXPORT_STREAM_BATCH_SIZE,
   IMPORT_CHUNK_SIZE,
   type ActionContext,
   type BulkResult,
@@ -34,7 +32,7 @@ import {
   type PgPool,
   type PgRowMapper,
   type PgTableConfig,
-} from './postgres.module';
+} from './pool';
 import {
   compileDeleteSql,
   compileInsert,
@@ -56,29 +54,16 @@ import {
   type NormalizedPgTable,
 } from './sql';
 
-export interface RawQueryContext {
+export interface RawQueryOptions<T extends object = Record<string, unknown>> {
+  map?: Type<T> | PgRowMapper<T>;
   tx?: TxHandle;
   detached?: boolean;
 }
 
-export interface RawThrowContext extends RawQueryContext {
+export interface RawThrowOptions<
+  T extends object = Record<string, unknown>,
+> extends RawQueryOptions<T> {
   errorCode?: string;
-}
-
-export type RawRowTarget<T extends object> = Type<T> | PgRowMapper<T>;
-
-function rawCallArgs<T extends object, Ctx extends RawQueryContext>(
-  targetOrCtx: RawRowTarget<T> | Ctx | undefined,
-  maybeCtx: Ctx | undefined,
-  fallback: PgRowMapper<T>,
-): { ctx: Ctx | undefined; mapper: PgRowMapper<T> } {
-  if (typeof targetOrCtx === 'function') {
-    const mapper: PgRowMapper<T> = isEntityClass<T>(targetOrCtx)
-      ? (row) => toEntity(row, targetOrCtx)
-      : targetOrCtx;
-    return { ctx: maybeCtx, mapper };
-  }
-  return { ctx: targetOrCtx, mapper: fallback };
 }
 
 export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
@@ -112,9 +97,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
 
   protected toWriteData(
     data: Record<string, unknown>,
-    mode: 'create' | 'update',
   ): Record<string, unknown> {
-    void mode;
     return data;
   }
 
@@ -171,99 +154,60 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     return { count };
   }
 
-  queryMany(
-    sql: string,
-    params?: readonly unknown[],
-    ctx?: RawQueryContext,
-  ): Promise<E[]>;
-  queryMany<T extends object>(
-    sql: string,
-    params: readonly unknown[] | undefined,
-    target: RawRowTarget<T>,
-    ctx?: RawQueryContext,
-  ): Promise<T[]>;
+  private mapperOf<T extends object>(
+    map?: Type<T> | PgRowMapper<T>,
+  ): PgRowMapper<T> {
+    if (!map) return (row) => this.hydrate(row) as unknown as T;
+    return isEntityClass<T>(map) ? (row) => toEntity(row, map) : map;
+  }
+
   queryMany<T extends object = E>(
     sql: string,
     params: readonly unknown[] = [],
-    targetOrCtx?: RawRowTarget<T> | RawQueryContext,
-    maybeCtx?: RawQueryContext,
+    opts?: RawQueryOptions<T>,
   ): Promise<T[]> {
-    const { ctx, mapper } = rawCallArgs(
-      targetOrCtx,
-      maybeCtx,
-      (row) => this.hydrate(row) as unknown as T,
+    return query<T>(
+      this.executor(opts?.tx, opts?.detached),
+      sql,
+      params,
+      this.mapperOf(opts?.map),
     );
-    return query<T>(this.executor(ctx?.tx, ctx?.detached), sql, params, mapper);
   }
 
-  queryOne(
-    sql: string,
-    params?: readonly unknown[],
-    ctx?: RawQueryContext,
-  ): Promise<E | null>;
-  queryOne<T extends object>(
-    sql: string,
-    params: readonly unknown[] | undefined,
-    target: RawRowTarget<T>,
-    ctx?: RawQueryContext,
-  ): Promise<T | null>;
   queryOne<T extends object = E>(
     sql: string,
     params: readonly unknown[] = [],
-    targetOrCtx?: RawRowTarget<T> | RawQueryContext,
-    maybeCtx?: RawQueryContext,
+    opts?: RawQueryOptions<T>,
   ): Promise<T | null> {
-    const { ctx, mapper } = rawCallArgs(
-      targetOrCtx,
-      maybeCtx,
-      (row) => this.hydrate(row) as unknown as T,
-    );
     return queryOne<T>(
-      this.executor(ctx?.tx, ctx?.detached),
+      this.executor(opts?.tx, opts?.detached),
       sql,
       params,
-      mapper,
+      this.mapperOf(opts?.map),
     );
   }
 
-  queryOneOrThrow(
-    sql: string,
-    params?: readonly unknown[],
-    ctx?: RawThrowContext,
-  ): Promise<E>;
-  queryOneOrThrow<T extends object>(
-    sql: string,
-    params: readonly unknown[] | undefined,
-    target: RawRowTarget<T>,
-    ctx?: RawThrowContext,
-  ): Promise<T>;
   async queryOneOrThrow<T extends object = E>(
     sql: string,
     params: readonly unknown[] = [],
-    targetOrCtx?: RawRowTarget<T> | RawThrowContext,
-    maybeCtx?: RawThrowContext,
+    opts?: RawThrowOptions<T>,
   ): Promise<T> {
-    const { ctx, mapper } = rawCallArgs(
-      targetOrCtx,
-      maybeCtx,
-      (row) => this.hydrate(row) as unknown as T,
-    );
     const row = await queryOne<T>(
-      this.executor(ctx?.tx, ctx?.detached),
+      this.executor(opts?.tx, opts?.detached),
       sql,
       params,
-      mapper,
+      this.mapperOf(opts?.map),
     );
-    if (!row) throw AppError.notFound(ctx?.errorCode ?? 'RECORD_NOT_FOUND');
+    if (!row) throw AppError.notFound(opts?.errorCode ?? 'RECORD_NOT_FOUND');
     return row;
   }
 
   exec(
     sql: string,
     params: readonly unknown[] = [],
-    ctx?: RawQueryContext,
+    opts?: Pick<RawQueryOptions, 'tx' | 'detached'>,
   ): Promise<BulkResult> {
-    return exec(this.executor(ctx?.tx, ctx?.detached), sql, params);
+    return exec(this.executor(opts?.tx, opts?.detached), sql, params);
   }
 
   transactional<T>(
@@ -372,7 +316,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
   }
 
   async create(data: object, opts?: ActionContext<E>): Promise<E> {
-    const input = this.toWriteData(data as Record<string, unknown>, 'create');
+    const input = this.toWriteData(data as Record<string, unknown>);
     const [row] = stampRows([input], this.table);
     if (!row) throw AppError.badRequest('EMPTY_INSERT_FORBIDDEN');
     return await this.execReturning(
@@ -387,7 +331,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
   ): Promise<BulkResult> {
     if (!rows.length) return { count: 0 };
     const normalized = stampRows(
-      rows.map((r) => this.toWriteData(r as Record<string, unknown>, 'create')),
+      rows.map((r) => this.toWriteData(r as Record<string, unknown>)),
       this.table,
     );
     const requestedChunk = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
@@ -414,7 +358,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     }
     if (!rows.length) return { count: 0 };
     const prepared = rows.map((r) =>
-      this.toWriteData(r as Record<string, unknown>, 'create'),
+      this.toWriteData(r as Record<string, unknown>),
     );
     const requestedChunk = posInt(opts?.chunkSize, IMPORT_CHUNK_SIZE);
     return await this.transactional(
@@ -440,7 +384,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const compiled = compileUpdateSql(
       this.table,
       withScope(where, opts?.scope, this.table.jsonFields),
-      this.toWriteData(data as Record<string, unknown>, 'update'),
+      this.toWriteData(data as Record<string, unknown>),
       true,
     );
     return await this.execReturning(
@@ -458,7 +402,7 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     const compiled = compileUpdateSql(
       this.table,
       withScope(where, opts?.scope, this.table.jsonFields),
-      this.toWriteData(data as Record<string, unknown>, 'update'),
+      this.toWriteData(data as Record<string, unknown>),
       false,
     );
     return await this.execRowCount(
@@ -510,43 +454,32 @@ export class RawRepository<E extends BaseRecord> extends AbstractRepository<E> {
     );
   }
 
-  async *streamKeyset(
-    where: WhereFilter<E> = {},
-    opts?: Omit<QueryOptions<E>, 'sort' | 'limit'> & { batchSize?: number },
-  ): AsyncGenerator<E[], void, unknown> {
-    const batchSize = posInt(opts?.batchSize, EXPORT_STREAM_BATCH_SIZE);
+  protected async fetchAfter(
+    where: WhereFilter<E>,
+    opts: Omit<QueryOptions<E>, 'sort' | 'limit'>,
+    cursor: unknown,
+    batchSize: number,
+  ): Promise<E[]> {
     const selectSql = compileSelect(opts, this.table, [this.table.idField]);
     const idCol = quoteIdent(this.table.idColumn);
-    const scopedBase = withScope(where, opts?.scope, this.table.jsonFields);
-    const lean = opts?.lean ?? true;
-    const customSelect = Boolean(opts?.select?.length);
-    let cursorVal: unknown;
-
-    while (true) {
-      const batchWhere =
-        cursorVal !== undefined
-          ? withScope(
-              scopedBase,
-              { [this.table.idField]: { $gt: cursorVal } } as WhereFilter<E>,
-              this.table.jsonFields,
-            )
-          : scopedBase;
-      const cw = compileWhere(batchWhere, this.table, {
-        withDeleted: opts?.withDeleted,
-      });
-      const sqlParams = [...cw.params, batchSize];
-      const whereSql = cw.sql ? `WHERE ${cw.sql} ` : '';
-      const sql = `SELECT ${selectSql} FROM ${this.table.tableSql} ${whereSql}ORDER BY ${idCol} ASC LIMIT $${sqlParams.length}`;
-      const res = await this.executor(opts?.tx).query(sql, sqlParams);
-      const batch = res.rows.map((r) =>
-        this.hydrate(r, { lean, customSelect }),
-      );
-      if (!batch.length) break;
-      yield batch;
-      const last = batch.at(-1);
-      if (!last || batch.length < batchSize) break;
-      cursorVal = readProp(last, this.table.idField);
-      if (cursorVal === undefined || cursorVal === null) break;
-    }
+    const scopedBase = withScope(where, opts.scope, this.table.jsonFields);
+    const batchWhere =
+      cursor !== undefined
+        ? withScope(
+            scopedBase,
+            { [this.table.idField]: { $gt: cursor } } as WhereFilter<E>,
+            this.table.jsonFields,
+          )
+        : scopedBase;
+    const cw = compileWhere(batchWhere, this.table, {
+      withDeleted: opts.withDeleted,
+    });
+    const sqlParams = [...cw.params, batchSize];
+    const whereSql = cw.sql ? `WHERE ${cw.sql} ` : '';
+    const sql = `SELECT ${selectSql} FROM ${this.table.tableSql} ${whereSql}ORDER BY ${idCol} ASC LIMIT $${sqlParams.length}`;
+    const res = await this.executor(opts.tx).query(sql, sqlParams);
+    const lean = opts.lean ?? true;
+    const customSelect = Boolean(opts.select?.length);
+    return res.rows.map((r) => this.hydrate(r, { lean, customSelect }));
   }
 }

@@ -89,6 +89,12 @@ export function cleanEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+export function posInt(raw: number | undefined, fallback: number): number {
+  return raw === undefined || !Number.isFinite(raw)
+    ? fallback
+    : Math.max(1, Math.trunc(raw));
+}
+
 export function chunk<T>(list: readonly T[], size: number): T[][] {
   const step = Math.max(1, Math.trunc(size));
   const out: T[][] = [];

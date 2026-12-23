@@ -4,7 +4,6 @@ import { RedisCacheService } from '@/infra/cache/redis-cache.service';
 import {
   InjectRepository,
   type BaseRepository,
-  type BulkResult,
 } from '@/infra/repositories/common/repository';
 import { BaseService } from '@/infra/services/base.service';
 import type { LogActionData } from '../dto/audit-log.dto';
@@ -25,10 +24,6 @@ export class AuditLogService extends BaseService<AuditLog> {
 
   log(data: LogActionData): Promise<AuditLog> {
     return this.repo.create(data, { detached: true });
-  }
-
-  logMany(rows: LogActionData[]): Promise<BulkResult> {
-    return this.repo.insertMany(rows, { detached: true });
   }
 
   async cleanup(days: number): Promise<number> {

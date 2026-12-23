@@ -1,11 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { Role } from '@/common/constants';
-import { DB_CONTEXTS } from '@/infra/repositories/common/repository';
+import { DB_CONTEXTS } from '@/config/database';
 import { toEntity } from '@/infra/repositories/common/to-entity';
-import {
-  InjectPgPool,
-  type PgPool,
-} from '@/infra/repositories/postgres/postgres.module';
+import { InjectPgPool, type PgPool } from '@/infra/repositories/postgres/pool';
 import { RawRepository } from '@/infra/repositories/postgres/raw.repository';
 import { User } from '@/modules/users/entities/user.entity';
 import type { RequestMeta } from '../auth.types';
@@ -33,7 +30,7 @@ export interface RotateTokenInput {
   fallbackUa?: string;
 }
 
-export const SESSION_JOIN_SQL = `
+const SESSION_JOIN_SQL = `
   SELECT
     s."id", s."created_at", s."updated_at", s."deleted_at",
     s."user_id", s."refresh_token_hash", s."is_revoked", s."revoked_at",
@@ -44,7 +41,7 @@ export const SESSION_JOIN_SQL = `
   INNER JOIN "users" u ON u."id" = s."user_id"
 `;
 
-export function toSession(row: Record<string, unknown>): SessionWithUser {
+function toSession(row: Record<string, unknown>): SessionWithUser {
   return Object.assign(toEntity(row, SessionEntity), {
     user: toEntity(row, User, 'u_'),
   });
@@ -60,7 +57,7 @@ export class SessionRepository extends RawRepository<SessionEntity> {
     return this.queryOne(
       `${SESSION_JOIN_SQL} WHERE s."id" = $1 AND s."deleted_at" IS NULL LIMIT 1`,
       [sessionId],
-      toSession,
+      { map: toSession },
     );
   }
 
@@ -68,7 +65,7 @@ export class SessionRepository extends RawRepository<SessionEntity> {
     return this.queryOne(
       `${SESSION_JOIN_SQL} WHERE s."refresh_token_hash" = $1 AND s."deleted_at" IS NULL LIMIT 1`,
       [tokenHash],
-      toSession,
+      { map: toSession },
     );
   }
 

@@ -3,7 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import type { AuthUser } from '@/common/interfaces/auth-user';
-import { jwtOptions, type JwtPayload } from '../auth.types';
+import { jwtOptions } from '../auth.config';
+import type { JwtPayload } from '../auth.types';
 import { SessionService } from '../services/session.service';
 
 @Injectable()

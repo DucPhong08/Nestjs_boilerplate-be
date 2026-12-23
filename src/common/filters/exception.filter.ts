@@ -34,6 +34,40 @@ const DB_EXCEPTION_NAMES = new Set<string>([
   'NotFoundError',
 ]);
 
+interface DbRule {
+  names: readonly string[];
+  codes: readonly (string | number)[];
+  status: number;
+  code: string;
+}
+
+const DB_RULES: readonly DbRule[] = [
+  {
+    names: ['UniqueConstraintViolationException'],
+    codes: ['23505', 11000],
+    status: HttpStatus.CONFLICT,
+    code: 'UNIQUE_VIOLATION',
+  },
+  {
+    names: ['ForeignKeyConstraintViolationException'],
+    codes: ['23503'],
+    status: HttpStatus.CONFLICT,
+    code: 'FOREIGN_KEY_VIOLATION',
+  },
+  {
+    names: ['NotNullConstraintViolationException'],
+    codes: ['23502'],
+    status: HttpStatus.BAD_REQUEST,
+    code: 'NOT_NULL_VIOLATION',
+  },
+  {
+    names: ['CheckConstraintViolationException'],
+    codes: ['23514'],
+    status: HttpStatus.BAD_REQUEST,
+    code: 'CHECK_VIOLATION',
+  },
+];
+
 const VALIDATION_FALLBACK_CODES = new Set<string>([
   'FIELD_NOT_ALLOWED',
   'isString',
@@ -153,24 +187,19 @@ function fieldError(
   };
 }
 
-function toError(err: unknown, t: TranslateFn): ResolvedError {
-  if (err instanceof AppError) {
-    return {
-      status: err.status,
-      code: err.code,
-      message: t(err.code, err.args),
-      details: err.details?.map((d) => {
-        const { args, ...detail } = d;
-        const translated = t(d.message, args);
-        const message =
-          translated === d.message && VALIDATION_FALLBACK_CODES.has(d.code)
-            ? t(d.code, args)
-            : translated;
-        return { ...detail, message };
-      }),
-    };
+function pickName(current: unknown, next: unknown): unknown {
+  if (typeof next !== 'string' || !next) return current;
+  if (typeof current === 'string' && DB_EXCEPTION_NAMES.has(current)) {
+    return current;
   }
+  if (DB_EXCEPTION_NAMES.has(next)) return next;
+  if (typeof current === 'string' && current && current !== 'Error') {
+    return current;
+  }
+  return next;
+}
 
+function driverInfo(err: unknown): DriverErrorShape {
   const driver: DriverErrorShape = {};
   const seen = new Set<object>();
   let cur: unknown = err;
@@ -178,23 +207,7 @@ function toError(err: unknown, t: TranslateFn): ResolvedError {
     if (seen.has(cur)) break;
     seen.add(cur);
     const node = cur as DriverErrorShape;
-    const hasDbName =
-      typeof driver.name === 'string' && DB_EXCEPTION_NAMES.has(driver.name);
-    if (!hasDbName) {
-      if (typeof node.name === 'string' && DB_EXCEPTION_NAMES.has(node.name)) {
-        driver.name = node.name;
-      } else if (
-        !(
-          typeof driver.name === 'string' &&
-          driver.name &&
-          driver.name !== 'Error'
-        ) &&
-        typeof node.name === 'string' &&
-        node.name
-      ) {
-        driver.name = node.name;
-      }
-    }
+    driver.name = pickName(driver.name, node.name);
     driver.code ??= node.code;
     driver.detail ??= node.detail;
     driver.table ??= node.table;
@@ -204,46 +217,46 @@ function toError(err: unknown, t: TranslateFn): ResolvedError {
     driver.keyValue ??= node.keyValue;
     cur = node.previous ?? node.cause;
   }
+  return driver;
+}
 
+function fromAppError(err: unknown, t: TranslateFn): ResolvedError | null {
+  if (!(err instanceof AppError)) return null;
+  return {
+    status: err.status,
+    code: err.code,
+    message: t(err.code, err.args),
+    details: err.details?.map((d) => {
+      const { args, ...detail } = d;
+      const translated = t(d.message, args);
+      const message =
+        translated === d.message && VALIDATION_FALLBACK_CODES.has(d.code)
+          ? t(d.code, args)
+          : translated;
+      return { ...detail, message };
+    }),
+  };
+}
+
+function fromDbError(err: unknown, t: TranslateFn): ResolvedError | null {
+  const driver = driverInfo(err);
   const dbCode = driver.code;
   const errName = typeof driver.name === 'string' ? driver.name : '';
 
-  if (
-    errName === 'UniqueConstraintViolationException' ||
-    dbCode === '23505' ||
-    dbCode === 11000
-  ) {
+  for (const rule of DB_RULES) {
+    const matched =
+      rule.names.includes(errName) ||
+      ((typeof dbCode === 'string' || typeof dbCode === 'number') &&
+        rule.codes.includes(dbCode));
+    if (!matched) continue;
     const field = dbField(driver);
-    const code = field === 'email' ? 'EMAIL_TAKEN' : 'UNIQUE_VIOLATION';
-    return fieldError(HttpStatus.CONFLICT, code, field, t);
+    const code =
+      rule.code === 'UNIQUE_VIOLATION' && field === 'email'
+        ? 'EMAIL_TAKEN'
+        : rule.code;
+    return fieldError(rule.status, code, field, t);
   }
-  if (
-    errName === 'ForeignKeyConstraintViolationException' ||
-    dbCode === '23503'
-  ) {
-    return fieldError(
-      HttpStatus.CONFLICT,
-      'FOREIGN_KEY_VIOLATION',
-      dbField(driver),
-      t,
-    );
-  }
-  if (errName === 'NotNullConstraintViolationException' || dbCode === '23502') {
-    return fieldError(
-      HttpStatus.BAD_REQUEST,
-      'NOT_NULL_VIOLATION',
-      dbField(driver),
-      t,
-    );
-  }
-  if (errName === 'CheckConstraintViolationException' || dbCode === '23514') {
-    return fieldError(
-      HttpStatus.BAD_REQUEST,
-      'CHECK_VIOLATION',
-      dbField(driver),
-      t,
-    );
-  }
+
   if (errName === 'NotFoundError') {
     return {
       status: HttpStatus.NOT_FOUND,
@@ -259,55 +272,77 @@ function toError(err: unknown, t: TranslateFn): ResolvedError {
       t,
     );
   }
+  return null;
+}
 
-  if (err instanceof HttpException) {
-    const status = err.getStatus();
-    const raw = err.getResponse();
-    const rawMsg =
-      typeof raw === 'string'
-        ? raw
-        : isPlainObject(raw) && 'message' in raw
-          ? raw.message
-          : err.message;
-    if (Array.isArray(rawMsg)) {
-      return {
-        status,
-        code: STATUS_CODES[status] ?? 'VALIDATION_ERROR',
-        message: rawMsg.map((m) => t(String(m))).join(', '),
-      };
-    }
-    const key = typeof rawMsg === 'string' ? rawMsg : err.message;
-    const isCode = /^[A-Z0-9_]+$|^error-[a-z0-9-]+$/.test(key);
-    const translated = t(key);
+function fromHttpException(err: unknown, t: TranslateFn): ResolvedError | null {
+  if (!(err instanceof HttpException)) return null;
+  const status = err.getStatus();
+  const raw = err.getResponse();
+  const rawMsg =
+    typeof raw === 'string'
+      ? raw
+      : isPlainObject(raw) && 'message' in raw
+        ? raw.message
+        : err.message;
+  if (Array.isArray(rawMsg)) {
     return {
       status,
-      code: isCode ? key : (STATUS_CODES[status] ?? 'HTTP_ERROR'),
-      message: isCode || translated !== key ? translated : key,
+      code: STATUS_CODES[status] ?? 'VALIDATION_ERROR',
+      message: rawMsg.map((m) => t(String(m))).join(', '),
     };
   }
-  if (
-    err instanceof Error &&
-    'status' in err &&
-    typeof err.status === 'number'
-  ) {
-    const s = err.status;
-    const status = s >= 400 && s < 600 ? s : HttpStatus.INTERNAL_SERVER_ERROR;
-    return {
-      status,
-      code: STATUS_CODES[status] ?? 'HTTP_ERROR',
-      message: status < 500 ? err.message : t('INTERNAL_ERROR'),
-    };
-  }
+  const key = typeof rawMsg === 'string' ? rawMsg : err.message;
+  const isCode = /^[A-Z0-9_]+$|^error-[a-z0-9-]+$/.test(key);
+  const translated = t(key);
   return {
-    status: HttpStatus.INTERNAL_SERVER_ERROR,
-    code: 'INTERNAL_ERROR',
-    message: t('INTERNAL_ERROR'),
+    status,
+    code: isCode ? key : (STATUS_CODES[status] ?? 'HTTP_ERROR'),
+    message: isCode || translated !== key ? translated : key,
   };
+}
+
+function fromStatusError(err: unknown, t: TranslateFn): ResolvedError | null {
+  if (
+    !(err instanceof Error) ||
+    !('status' in err) ||
+    typeof err.status !== 'number'
+  ) {
+    return null;
+  }
+  const s = err.status;
+  const status = s >= 400 && s < 600 ? s : HttpStatus.INTERNAL_SERVER_ERROR;
+  return {
+    status,
+    code: STATUS_CODES[status] ?? 'HTTP_ERROR',
+    message: status < 500 ? err.message : t('INTERNAL_ERROR'),
+  };
+}
+
+function toError(err: unknown, t: TranslateFn): ResolvedError {
+  return (
+    fromAppError(err, t) ??
+    fromDbError(err, t) ??
+    fromHttpException(err, t) ??
+    fromStatusError(err, t) ?? {
+      status: HttpStatus.INTERNAL_SERVER_ERROR,
+      code: 'INTERNAL_ERROR',
+      message: t('INTERNAL_ERROR'),
+    }
+  );
 }
 
 @Catch()
 export class AppExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(AppExceptionFilter.name);
+
+  private log(line: string, status: number, err: unknown): void {
+    if (status >= 500) {
+      this.logger.error(line, err instanceof Error ? err.stack : undefined);
+      return;
+    }
+    this.logger.warn(line);
+  }
 
   catch(err: unknown, host: ArgumentsHost): void {
     const hostType =
@@ -317,15 +352,11 @@ export class AppExceptionFilter implements ExceptionFilter {
 
     if (hostType !== 'http') {
       const { status, code, message } = toError(err, (k) => k);
-      const nonHttpLine = `${prefix}[${hostType.toUpperCase()}] [${status}] ${code}: ${message}`;
-      if (status >= 500) {
-        this.logger.error(
-          nonHttpLine,
-          err instanceof Error ? err.stack : undefined,
-        );
-      } else {
-        this.logger.warn(nonHttpLine);
-      }
+      this.log(
+        `${prefix}[${hostType.toUpperCase()}] [${status}] ${code}: ${message}`,
+        status,
+        err,
+      );
       return;
     }
 
@@ -348,12 +379,7 @@ export class AppExceptionFilter implements ExceptionFilter {
     const res = http.getResponse<Response | undefined>();
     const req = http.getRequest<Request | undefined>();
     const line = `${prefix}[${req?.method ?? 'UNKNOWN'}] ${req?.url ?? ''} [${status}] ${code}: ${message}`;
-
-    if (status >= 500) {
-      this.logger.error(line, err instanceof Error ? err.stack : undefined);
-    } else {
-      this.logger.warn(line);
-    }
+    this.log(line, status, err);
 
     if (!res || typeof res.status !== 'function') return;
     if (res.headersSent) {

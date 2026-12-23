@@ -2,8 +2,7 @@ import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
-import { Authorize, Public, ReqUser } from '@/common/decorators';
-import { Role } from '@/common/constants';
+import { Authenticated, Public, ReqUser } from '@/common/decorators';
 import type { AuthUser } from '@/common/interfaces/auth-user';
 import type {
   AuthResult,
@@ -54,7 +53,7 @@ export class AuthController {
   }
 
   @Post('logout')
-  @Authorize(Role.USER, Role.ADMIN)
+  @Authenticated()
   logout(
     @ReqUser() user: AuthUser,
     @Req() req: Request,
@@ -63,7 +62,7 @@ export class AuthController {
   }
 
   @Post('logout-all')
-  @Authorize(Role.USER, Role.ADMIN)
+  @Authenticated()
   logoutAll(
     @ReqUser() user: AuthUser,
     @Req() req: Request,
@@ -72,7 +71,7 @@ export class AuthController {
   }
 
   @Get('me')
-  @Authorize(Role.USER, Role.ADMIN)
+  @Authenticated()
   me(@ReqUser('id') userId: string): Promise<UserProfile> {
     return this.authService.me(userId);
   }

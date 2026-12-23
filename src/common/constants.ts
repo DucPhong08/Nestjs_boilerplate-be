@@ -5,6 +5,15 @@ export const Role = {
 
 export type Role = (typeof Role)[keyof typeof Role];
 
+export const AuthProvider = {
+  LOCAL: 'local',
+  GOOGLE: 'google',
+  FACEBOOK: 'facebook',
+  GITHUB: 'github',
+} as const;
+
+export type AuthProvider = (typeof AuthProvider)[keyof typeof AuthProvider];
+
 export const QueueName = {
   AUDIT_LOG: 'audit-log',
 } as const;
@@ -27,16 +36,3 @@ export const AuditAction = {
 } as const;
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
-
-export interface AuditLogProps {
-  action?: string;
-  description?: string;
-  sourceId?: string;
-  metadata?: Record<string, unknown>;
-  logResponse?: boolean;
-  logError?: boolean;
-  uId?: string;
-  uCode?: string;
-  uName?: string;
-  uEmail?: string;
-}
