@@ -60,8 +60,8 @@ This boilerplate solves that **once, at the base layer**:
   `extends BaseController({ entity, dto, softDelete, import, export })`; routes,
   validation and allow-lists are derived from entity metadata.
 - **Swappable persistence.** The same service code runs on a zero-ORM raw
-  PostgreSQL repository or on MikroORM (PostgreSQL or MongoDB), selected by
-  environment variables.
+  PostgreSQL repository or on MikroORM (PostgreSQL or MongoDB), selected per
+  repository.
 - **Secure by default.** Every route requires a JWT unless marked public; query
   fields, sort keys and page sizes are allow-listed and capped.
 
@@ -71,8 +71,8 @@ This boilerplate solves that **once, at the base layer**:
   with 8 standard REST routes plus `restore` when soft delete is enabled;
   single-record filter routes (`getOne`, `updateOne`, `deleteOne`) are opt-in.
 - **Dual repository driver** — `RawRepository` (parameterised SQL on `pg`, no ORM
-  overhead) or `OrmRepository` (MikroORM 6, PostgreSQL + MongoDB), chosen with
-  `DB_REPO_DRIVER`.
+  overhead) by default, `OrmRepository` (MikroORM 6) for MongoDB contexts or when
+  a module asks for it with `RepositoryProvider(Entity, { driver: 'orm' })`.
 - **Dual database contexts** — a `main` database for business data and a separate
   `logs` database (PostgreSQL or MongoDB) for audit logs.
 - **Entity-driven DTOs** — `@Field` metadata on the entity generates
@@ -212,7 +212,7 @@ The most important ones:
 | :------------------------------------------ | :----------------------------- | :------------------------------------------------------------- |
 | `PORT`, `HOST`                              | `3000`, `0.0.0.0`              | HTTP listener                                                  |
 | `CORS_ORIGINS`                              | `http://localhost:3001`        | Comma-separated allowed origins                                |
-| `DB_REPO_DRIVER`                            | `raw`                          | `raw` (pg, no ORM) or `orm` (MikroORM)                         |
+| `DB_REPO_DRIVER`                            | `raw`                          | `orm` also boots MikroORM when `DB_ORM_ENABLED` is not set     |
 | `DB_ORM_ENABLED`                            | `false`                        | Boot MikroORM even when the raw driver is used                 |
 | `DB_AUTO_MIGRATE`                           | `false`                        | Run pending migrations on startup                              |
 | `DB_MAIN_*`                                 | PostgreSQL on `localhost:5432` | Main business database                                         |
@@ -370,9 +370,6 @@ Design highlights:
 - Global rate limiting, request timeouts, a 5 MB JSON body limit and
   parameterised SQL in the raw PostgreSQL adapter.
 
-See [`docs/auth-architecture.md`](docs/auth-architecture.md) and
-[`docs/auth-security.md`](docs/auth-security.md) for the full design.
-
 ## Testing
 
 ```bash
@@ -394,14 +391,10 @@ npm run test:cov    # unit tests with coverage
 
 ## Further documentation
 
-The `docs/` folder contains detailed design notes (currently in Vietnamese):
-
 - [`docs/base-v2.md`](docs/base-v2.md) — base layer vocabulary, repository
-  architecture and module conventions
-- [`docs/auth-architecture.md`](docs/auth-architecture.md) — authentication and
-  authorization design decisions
-- [`docs/auth-security.md`](docs/auth-security.md) — security controls and
-  threat model
+  architecture and module conventions (in Vietnamese)
+- [`AGENTS.md`](AGENTS.md) — hidden constraints and the contract shared with the
+  front end (in Vietnamese)
 
 ## Contributing
 

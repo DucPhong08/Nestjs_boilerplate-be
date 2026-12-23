@@ -59,4 +59,8 @@ pids
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 graphify-out/
+docs/*
+!docs/base-v2.md
+reports
+research_notes
 docs
