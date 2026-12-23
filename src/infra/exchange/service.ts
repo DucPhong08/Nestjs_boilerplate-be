@@ -10,7 +10,6 @@ import {
   getSourceEntity,
 } from '@/infra/dto/field.decorator';
 import {
-  cellToText,
   errorBuffer,
   parseExcelBuffer,
   sheetColumns,
@@ -20,6 +19,7 @@ import {
   type RawSheetRow,
   type ResolvedColumn,
 } from '@/infra/excel/workbook';
+import { cellToText } from '@/infra/excel/sheet-reader';
 import {
   scopeClause,
   type ParsedQuery,

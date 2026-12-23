@@ -4,11 +4,11 @@ import { validateSync } from 'class-validator';
 import type { BaseRecord } from '@/common/entity/base.entity';
 import { flattenErrors, readProp, stripUndefined } from '@/common/utils';
 import {
-  cellToText,
   type ColumnType,
   type RawSheetRow,
   type ResolvedColumn,
 } from '@/infra/excel/workbook';
+import { cellToText } from '@/infra/excel/sheet-reader';
 import type {
   ConflictStrategy,
   ImportRow,

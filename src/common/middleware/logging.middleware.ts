@@ -17,12 +17,16 @@ export class LoggingMiddleware implements NestMiddleware {
 
     response.setHeader('X-Request-Id', requestId);
     const startedAt = process.hrtime.bigint();
+    // Bỏ query string: callback OAuth mang mã đăng nhập, bộ lọc có thể chứa email
+    const [path] = request.originalUrl.split('?');
 
-    response.on('finish', () => {
+    // 'close' tới cả khi client ngắt giữa chừng, còn 'finish' thì không
+    response.on('close', () => {
       const durationMs =
         Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+      const aborted = response.writableFinished ? '' : ' (ngắt giữa chừng)';
       this.logger.log(
-        `[${requestId}] ${request.method} ${request.originalUrl} ${response.statusCode} ${durationMs.toFixed(2)}ms`,
+        `[${requestId}] ${request.method} ${path} ${response.statusCode} ${durationMs.toFixed(2)}ms${aborted}`,
       );
     });
 

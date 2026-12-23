@@ -24,6 +24,8 @@ const STATUS_CODES: Record<number, string> = {
   503: 'SERVICE_UNAVAILABLE',
 } as const satisfies Record<number, string>;
 
+const RETRY_AFTER_SEC = 10;
+
 const VALIDATION_SQLSTATES = new Set<string>(['22P02', '22001', '22003']);
 
 const DB_EXCEPTION_NAMES = new Set<string>([
@@ -410,6 +412,7 @@ export class AppExceptionFilter implements ExceptionFilter {
       return;
     }
 
+    if (status === 503) res.setHeader('Retry-After', RETRY_AFTER_SEC);
     res.status(status).json({
       success: false,
       ...(requestId && { requestId }),

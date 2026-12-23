@@ -6,6 +6,9 @@ services:
       dockerfile: Dockerfile
     container_name: hoc_tap_backend
     restart: unless-stopped
+    # Heap của app 512 MB (Dockerfile), phần còn lại cho tiến trình con đọc Excel
+    mem_limit: 1536m
+    memswap_limit: 1536m
     ports:
       - "${PORT:-3000}:3000"
     env_file:
@@ -16,6 +19,8 @@ services:
       mongo:
         condition: service_started
       redis:
+        condition: service_started
+      redis-queue:
         condition: service_started
     networks:
       - app_network
@@ -63,10 +68,22 @@ services:
     networks:
       - app_network
 
+  # Hàng đợi không được mất job khi đầy, nên tách khỏi Redis cache; bật bằng QUEUE_REDIS_HOST=redis-queue
+  redis-queue:
+    image: redis:7-alpine
+    container_name: hoc_tap_redis_queue
+    restart: unless-stopped
+    command: redis-server --maxmemory 100mb --maxmemory-policy noeviction --appendonly yes
+    volumes:
+      - redis_queue_data:/data
+    networks:
+      - app_network
+
 volumes:
   postgres_data:
   mongo_data:
   redis_data:
+  redis_queue_data:
 
 networks:
   app_network:

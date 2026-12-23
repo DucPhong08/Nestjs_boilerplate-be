@@ -38,11 +38,7 @@ export class AuditLogQueueService {
 
     // Redis mất kết nối thì Bull giữ job trong RAM của Node, nên ghi thẳng vào database
     if (this.auditQueue?.client.status !== 'ready') {
-      this.auditLogService.log(log).catch((err) => {
-        this.logger.error(
-          `Direct audit log write failed: ${(err as Error).message}`,
-        );
-      });
+      this.writeDirect(log);
       return;
     }
 
@@ -53,12 +49,22 @@ export class AuditLogQueueService {
         {
           attempts: 3,
           backoff: 1000,
-          removeOnComplete: 100,
+          removeOnComplete: true,
           removeOnFail: 500,
         },
       )
       .catch((err) => {
+        // Redis của hàng đợi từ chối ghi khi đầy
         this.logger.error('Failed to dispatch audit log to queue:', err);
+        this.writeDirect(log);
       });
+  }
+
+  private writeDirect(log: LogActionData): void {
+    this.auditLogService.log(log).catch((err) => {
+      this.logger.error(
+        `Direct audit log write failed: ${(err as Error).message}`,
+      );
+    });
   }
 }

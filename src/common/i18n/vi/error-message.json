@@ -61,6 +61,8 @@
   "IMPORT_DTO_NOT_CONFIGURED": "Tài nguyên chưa cấu hình DTO nhập dữ liệu",
   "IMPORT_EMPTY_FILE": "Tệp nhập rỗng hoặc không có dòng dữ liệu nào",
   "INVALID_EXCEL_FILE": "Tệp Excel không hợp lệ hoặc bị hỏng",
+  "EXCEL_FILE_TOO_LARGE": "Tệp Excel quá lớn để đọc. Hãy bớt dòng, cột hoặc định dạng rồi thử lại",
+  "EXCHANGE_BUSY": "Đang có lượt nhập hoặc xuất dữ liệu khác, vui lòng thử lại sau ít phút",
   "IMPORT_INVALID_HEADERS": "Tiêu đề cột của tệp nhập không hợp lệ",
   "IMPORT_MAX_ROWS_EXCEEDED": "Số dòng trong tệp nhập vượt quá giới hạn cho phép",
   "IMPORT_VALIDATION_FAILED": "Dữ liệu nhập có dòng không hợp lệ",

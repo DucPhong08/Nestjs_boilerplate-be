@@ -20,7 +20,13 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  check:
+    uses: ./.github/workflows/node.js.yml
+    permissions:
+      contents: read
+
   build-and-push:
+    needs: check
     runs-on: ubuntu-latest
 
     steps:

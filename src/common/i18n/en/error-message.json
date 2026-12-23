@@ -61,6 +61,8 @@
   "IMPORT_DTO_NOT_CONFIGURED": "Import DTO is not configured for this resource",
   "IMPORT_EMPTY_FILE": "Import file is empty or contains no data rows",
   "INVALID_EXCEL_FILE": "Invalid or corrupted Excel workbook",
+  "EXCEL_FILE_TOO_LARGE": "The Excel file is too large to read. Remove rows, columns or formatting and try again",
+  "EXCHANGE_BUSY": "Another import or export is running. Please try again in a few minutes",
   "IMPORT_INVALID_HEADERS": "Import file headers do not match required columns",
   "IMPORT_MAX_ROWS_EXCEEDED": "Import row count exceeds the maximum limit",
   "IMPORT_VALIDATION_FAILED": "Import validation failed due to invalid rows",

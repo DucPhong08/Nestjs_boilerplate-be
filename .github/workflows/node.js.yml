@@ -4,6 +4,7 @@
 name: Node.js CI
 
 on:
+  workflow_call:
   push:
     branches: ['main', 'develop']
     paths-ignore:
@@ -27,7 +28,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [20.x, 22.x]
+        node-version: [22.x]
         # See supported Node.js release schedule at https://nodejs.org/en/about/releases/
 
     steps:
@@ -44,6 +45,10 @@ jobs:
         env:
           HUSKY: 0 # Skip husky installation in CI to speed up build
           
+      # Warning only: turn into a failure once the known advisories are patched
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high || echo "::warning::npm audit reported high severity issues, see this step's log"
+
       - name: Lint code
         run: npm run lint
         

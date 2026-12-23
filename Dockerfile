@@ -42,4 +42,5 @@ COPY --chown=node:node --from=builder /app/mikro ./mikro
 
 EXPOSE 3000
 
-CMD ["dumb-init", "node", "dist/main.js"]
+# Đặt cờ ở đây thay vì NODE_OPTIONS để tiến trình con đọc Excel không thừa hưởng
+CMD ["dumb-init", "node", "--max-old-space-size=512", "dist/main.js"]
